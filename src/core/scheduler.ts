@@ -465,6 +465,12 @@ export class AutomationScheduler extends EventEmitter {
           details = await this.runPipelineScan();
           break;
       }
+      // Runners collect per-item failures instead of throwing, so check them here
+      const failed = details?.['failed'];
+      if (Array.isArray(failed) && failed.length > 0) {
+        result = 'error';
+        error = `${failed.length} failed: ${failed.slice(0, 5).join(', ')}`;
+      }
     } catch (err) {
       result = 'error';
       error = err instanceof Error ? err.message : String(err);
@@ -520,23 +526,26 @@ export class AutomationScheduler extends EventEmitter {
     try {
       tokens = JSON.parse(readFileSync(tokensPath, 'utf-8')) as Record<string, unknown>;
     } catch {
-      return { providers: 0, note: 'Failed to parse tokens.json' };
+      throw new Error('Failed to parse tokens.json');
     }
 
     const providers = Object.keys(tokens);
     const results: Array<{ provider: string; filesWritten: number; errors: number }> = [];
+    const failed: string[] = [];
 
     const { syncProvider } = await import('./sync/index.js');
     for (const provider of providers) {
       try {
         const syncResult = await syncProvider(provider, this.vaultRoot);
         results.push({ provider, filesWritten: syncResult.filesWritten, errors: syncResult.errors.length });
+        if (syncResult.errors.length > 0 && syncResult.filesWritten === 0) failed.push(provider);
       } catch (err) {
         results.push({ provider, filesWritten: 0, errors: 1 });
+        failed.push(provider);
       }
     }
 
-    return { providers: providers.length, results };
+    return { providers: providers.length, results, failed };
   }
 
   private async runObserver(): Promise<Record<string, unknown>> {
@@ -615,16 +624,18 @@ export class AutomationScheduler extends EventEmitter {
 
     let ingested = 0;
     let errors = 0;
+    const failed: string[] = [];
     for (const file of files) {
       try {
         const result = await ingestSource(file, this.config, provider, { verbose: false });
         if (!result.rejected) ingested++;
       } catch {
         errors++;
+        failed.push(basename(file));
       }
     }
 
-    return { filesFound: files.length, ingested, errors };
+    return { filesFound: files.length, ingested, errors, failed };
   }
 
   // ─── Pipeline Watcher (chokidar) ──────────────────────────────────────────
@@ -637,8 +648,17 @@ export class AutomationScheduler extends EventEmitter {
       mkdirSync(rawDir, { recursive: true });
     }
 
+    // Set the cleanup before the async import, so a stop during loading still counts
+    let stopped = false;
+    let closeWatcher: (() => void) | null = null;
+    this.watcherCleanup = () => {
+      stopped = true;
+      closeWatcher?.();
+    };
+
     // Lazy import chokidar to avoid top-level dep
     void import('chokidar').then((chokidarModule) => {
+      if (stopped) return;
       const INGESTIBLE = new Set([
         '.md', '.txt', '.pdf', '.json', '.yaml', '.yml', '.csv', '.html',
         '.docx', '.mp3', '.wav', '.m4a', '.mp4', '.mov',
@@ -720,7 +740,7 @@ export class AutomationScheduler extends EventEmitter {
         })();
       });
 
-      this.watcherCleanup = () => {
+      closeWatcher = () => {
         void watcher.close();
       };
 

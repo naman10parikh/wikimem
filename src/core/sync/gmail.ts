@@ -71,11 +71,11 @@ function decode64(data: string): string {
   return Buffer.from(data, 'base64url').toString('utf-8');
 }
 
-function extractPlainText(part: GmailMessagePart): string {
-  if (part.mimeType === 'text/plain' && part.body.data) return decode64(part.body.data);
+function extractText(part: GmailMessagePart, mimeType: string): string {
+  if (part.mimeType === mimeType && part.body.data) return decode64(part.body.data);
   if (part.parts) {
     for (const sub of part.parts) {
-      const text = extractPlainText(sub);
+      const text = extractText(sub, mimeType);
       if (text) return text;
     }
   }
@@ -89,18 +89,20 @@ function extractBody(msg: GmailMessage): string {
     const plain = payload.parts.find((p) => p.mimeType === 'text/plain');
     if (plain?.body.data) return decode64(plain.body.data);
     for (const part of payload.parts) {
-      const text = extractPlainText(part);
+      const text = extractText(part, 'text/plain');
       if (text) return text;
     }
-    const html = payload.parts.find((p) => p.mimeType === 'text/html');
-    if (html?.body.data) return decode64(html.body.data);
+    for (const part of payload.parts) {
+      const html = extractText(part, 'text/html');
+      if (html) return html;
+    }
   }
   return '(no body content)';
 }
 
 function sanitizeFilename(raw: string): string {
   return (
-    raw.replace(/[/\\:*?"<>|]/g, '-').replace(/\s+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 120) ||
+    raw.replace(/[/\\:*?"<>|]/g, '-').replace(/\s+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 75) ||
     'untitled'
   );
 }
@@ -191,7 +193,7 @@ function threadToMarkdown(thread: GmailThread): { filename: string; content: str
     .join('\n\n---\n\n');
 
   return {
-    filename: `gmail-${sanitizeFilename(subject)}.md`,
+    filename: `gmail-${sanitizeFilename(subject)}-${thread.id}.md`,
     content: `${frontmatter}\n\n# ${subject}\n\n${body}\n`,
   };
 }
@@ -223,7 +225,7 @@ export async function previewGmail(options: GmailSyncOptions): Promise<SyncPrevi
     const from = getHeader(headers, 'From');
     const date = formatDate(firstMsg.internalDate);
 
-    if (!isAfterSince(date, filters.since)) continue;
+    if (!isAfterSince(formatDate(thread.messages.at(-1)!.internalDate), filters.since)) continue;
 
     const bodyLen = thread.messages.reduce((sum, msg) => sum + extractBody(msg).length, 0);
     totalChars += bodyLen;
@@ -289,7 +291,7 @@ export async function syncGmail(options: GmailSyncOptions): Promise<PlatformSync
 
     // Apply since filter
     if (filters.since && thread.messages?.length) {
-      const threadDate = formatDate(thread.messages[0]!.internalDate);
+      const threadDate = formatDate(thread.messages.at(-1)!.internalDate);
       if (!isAfterSince(threadDate, filters.since)) continue;
     }
 

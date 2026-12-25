@@ -146,8 +146,13 @@ export async function fetchAuthorizationServerMetadata(
   asIssuer: string,
 ): Promise<AuthorizationServerMetadata> {
   const base = asIssuer.replace(/\/+$/, '');
-  const url = `${base}/.well-known/oauth-authorization-server`;
-  const res = await fetch(url, { headers: { Accept: 'application/json' } });
+  const wellKnown = '/.well-known/oauth-authorization-server';
+  let res = await fetch(`${base}${wellKnown}`, { headers: { Accept: 'application/json' } });
+  const { origin, pathname } = new URL(base);
+  if (!res.ok && pathname !== '/') {
+    // RFC 8414 §3.1: for an issuer with a path, the well-known part goes before the path
+    res = await fetch(`${origin}${wellKnown}${pathname}`, { headers: { Accept: 'application/json' } });
+  }
   if (!res.ok) {
     throw new Error(`ASM fetch failed: ${res.status} ${res.statusText}`);
   }

@@ -212,7 +212,7 @@ export async function syncLinear(options: LinearSyncOptions): Promise<PlatformSy
       issues = issues.filter((i) => `${i.title} ${i.description ?? ''}`.toLowerCase().includes(q));
     }
     for (const issue of issues) {
-      writeFileSync(join(outDir, `linear-issue-${slugify(issue.title)}.md`), issueToMarkdown(issue), 'utf-8');
+      writeFileSync(join(outDir, `linear-issue-${slugify(issue.title)}-${issue.id}.md`), issueToMarkdown(issue), 'utf-8');
       filesWritten++;
     }
   } catch (err: unknown) {
@@ -224,7 +224,7 @@ export async function syncLinear(options: LinearSyncOptions): Promise<PlatformSy
     const res = await gql<{ projects: { nodes: LinearProjectNode[] } }>(options.token, PROJECTS_QUERY);
     if (res.errors?.length) errors.push(...res.errors.map((e) => `Projects: ${e.message}`));
     for (const project of res.data?.projects.nodes ?? []) {
-      writeFileSync(join(outDir, `linear-project-${slugify(project.name)}.md`), projectToMarkdown(project), 'utf-8');
+      writeFileSync(join(outDir, `linear-project-${slugify(project.name)}-${project.id}.md`), projectToMarkdown(project), 'utf-8');
       filesWritten++;
     }
   } catch (err: unknown) {

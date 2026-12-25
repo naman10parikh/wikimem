@@ -50,10 +50,17 @@ export function publishWiki(vaultRoot: string, options: PublishOptions): Publish
 
   // Parse all pages
   const pageMetas: PageMeta[] = [];
+  const usedSlugs = new Set<string>(); // lower case, since some disks ignore case
   for (const pagePath of pages) {
     try {
       const page = readWikiPage(pagePath);
-      const slug = basename(pagePath, extname(pagePath));
+      let slug = basename(pagePath, extname(pagePath));
+      // Pages in different folders can share a file name; the later one gets its folder in the slug
+      if (usedSlugs.has(slug.toLowerCase())) {
+        slug = relative(config.wikiDir, pagePath).replace(/\.md$/, '').split(/[\\/]/).join('-');
+      }
+      while (usedSlugs.has(slug.toLowerCase())) slug += '-2';
+      usedSlugs.add(slug.toLowerCase());
       const category = (page.frontmatter['type'] as string)
         ?? (page.frontmatter['category'] as string)
         ?? inferCategory(pagePath, config);
@@ -425,9 +432,10 @@ function inferCategory(pagePath: string, config: VaultConfig): string {
 }
 
 function getUpdatedDate(page: WikiPage, filePath: string): string {
-  const fmDate = (page.frontmatter['updated'] as string)
-    ?? (page.frontmatter['created'] as string);
-  if (fmDate) return fmDate;
+  const fmDate = page.frontmatter['updated'] ?? page.frontmatter['created'];
+  // YAML reads an unquoted 2026-04-01 as a Date, not a string
+  if (fmDate instanceof Date) return fmDate.toISOString().split('T')[0] ?? '';
+  if (typeof fmDate === 'string' && !Number.isNaN(Date.parse(fmDate))) return fmDate;
   try {
     return statSync(filePath).mtime.toISOString().split('T')[0] ?? '';
   } catch {

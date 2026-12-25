@@ -212,7 +212,7 @@ function fileToMarkdown(
     : '';
 
   return {
-    filename: `gdrive-${sanitizeFilename(file.name)}.md`,
+    filename: `gdrive-${sanitizeFilename(file.name)}-${file.id}.md`,
     content: `${frontmatter}\n\n# ${file.name}\n\n> Source: ${sourceLabel} via Google Drive sync\n\n${body.trim()}\n${links}`,
   };
 }

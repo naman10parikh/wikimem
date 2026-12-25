@@ -53,7 +53,9 @@ export function ensureVaultGitignore(vaultRoot: string): void {
   }
 
   const existing = readFileSync(gitignorePath, 'utf-8');
-  const missing = REQUIRED_ENTRIES.filter((entry) => !existing.includes(entry));
+  // Whole lines only: a comment or a longer path such as app/config.yaml does not protect the entry
+  const lines = new Set(existing.split('\n').map((line) => line.trim()));
+  const missing = REQUIRED_ENTRIES.filter((entry) => !lines.has(entry));
 
   if (missing.length > 0) {
     const additions = missing.join('\n');

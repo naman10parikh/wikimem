@@ -4,6 +4,7 @@
  * writes markdown files with frontmatter.
  */
 
+import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { SyncFilters, SyncPreviewResult, PreviewItem } from './sync-filters.js';
@@ -55,7 +56,7 @@ function extractTag(xml: string, tag: string): string {
 
 function extractAtomLink(xml: string): string {
   // Atom <link href="..." /> or <link href="..." rel="alternate" />
-  const altMatch = /< link[^>]*rel\s*=\s*["']alternate["'][^>]*href\s*=\s*["']([^"']+)["']/i.exec(xml);
+  const altMatch = /<link(?=[^>]*rel\s*=\s*["']alternate["'])[^>]*href\s*=\s*["']([^"']+)["']/i.exec(xml);
   if (altMatch) return altMatch[1] ?? '';
   const hrefMatch = /<link[^>]*href\s*=\s*["']([^"']+)["']/i.exec(xml);
   return hrefMatch ? (hrefMatch[1] ?? '') : '';
@@ -238,8 +239,10 @@ export async function syncRss(options: RssSyncOptions): Promise<PlatformSyncResu
   // Process each item
   for (const item of items) {
     try {
-      const slug = slugify(item.title || 'untitled');
-      const filename = `rss-${slug}.md`;
+      const slug = slugify(item.title) || 'untitled';
+      // Titles are not unique, so a hash of the link (or of the text when there is no link) tells items apart
+      const hash = createHash('sha256').update(item.link || `${item.title}\n${item.description}`).digest('hex').slice(0, 12);
+      const filename = `rss-${slug}-${hash}.md`;
       const filepath = join(rawDir, filename);
 
       // Skip if already synced today

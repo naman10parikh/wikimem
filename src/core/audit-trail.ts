@@ -71,6 +71,11 @@ export function readAuditTrail(
   if (usesTailRead) {
     // Read only the last limit*500 bytes — generous estimate per JSONL line
     rawText = readTailBytes(trailPath, limit * 500);
+    // Entries that list many pages are longer than the estimate. The first line may be
+    // cut, so unless the tail holds more than `limit` lines, read the whole file.
+    if (rawText.split('\n').filter(Boolean).length <= limit) {
+      rawText = readFileSync(trailPath, 'utf-8');
+    }
   } else {
     rawText = readFileSync(trailPath, 'utf-8');
   }

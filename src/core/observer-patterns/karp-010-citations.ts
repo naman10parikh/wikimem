@@ -245,7 +245,8 @@ function scoreOne(
 
 function writeScoreToPage(pagePath: string, score: number): void {
   const raw = readFileSync(pagePath, 'utf-8');
-  const { data, content } = matter(raw);
+  // Passing options skips gray-matter's cache, which returns broken YAML as empty data on a second read
+  const { data, content } = matter(raw, {});
   data['citationScore'] = score;
   writeFileSync(pagePath, matter.stringify(content, data), 'utf-8');
 }

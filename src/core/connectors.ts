@@ -6,20 +6,37 @@
 
 import { EventEmitter } from 'node:events';
 import { existsSync, readdirSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, extname, basename } from 'node:path';
+import { join, extname, basename, relative } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import chokidar from 'chokidar';
 
+const DEFAULT_EXCLUDE_GLOBS = ['**/node_modules/**', '**/.git/**', '**/dist/**', '**/*.tmp'];
+
 /**
- * Simple glob matching for patterns like *.md, *.txt, test-*.json.
- * Handles * as wildcard; no ** or brace expansion needed for file-name matching.
+ * Simple glob matching for a file or folder inside a connector.
+ * A pattern without a slash (*.md, test-*.json) is matched against the name, at any depth.
+ * A pattern with a slash (private/**) is matched against the path from the connector's folder,
+ * or against the full path when the pattern starts with a slash. No brace expansion.
+ * A slash at the end (private/) means the whole folder, the same as private/**.
  */
-function simpleGlobMatch(filename: string, pattern: string): boolean {
-  const regex = new RegExp(
-    '^' + pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$',
-    'i',
-  );
-  return regex.test(filename);
+function globMatch(filePath: string, root: string, pattern: string): boolean {
+  const path = pattern.startsWith('/') ? filePath : relative(root, filePath);
+  const target = pattern.includes('/') ? path.replace(/\\/g, '/') : basename(filePath);
+  const source = pattern
+    .replace(/\/$/, '/**')
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*\*\/|\/\*\*$|\*+|\?/g, (m) => {
+      if (m === '**/') return '(?:.*/)?';
+      if (m === '/**') return '(?:/.*)?';
+      if (m === '?') return '[^/]';
+      return m === '*' ? '[^/]*' : '.*';
+    });
+  return new RegExp(`^${source}$`, 'i').test(target);
+}
+
+function isExcluded(filePath: string, connector: ConnectorConfig): boolean {
+  if (!relative(connector.path, filePath)) return false; // the connector's own folder
+  return (connector.excludeGlobs ?? DEFAULT_EXCLUDE_GLOBS).some((g) => globMatch(filePath, connector.path, g));
 }
 
 export type ConnectorType = 'folder' | 'git-repo' | 'github' | 'slack' | 'linear' | 'jira' | 'gmail' | 'gdrive' | 'notion' | 'rss';
@@ -117,9 +134,8 @@ export class ConnectorManager extends EventEmitter {
     if (this.watchers.has(connector.id)) return;
     if (!existsSync(connector.path)) return;
 
-    const ignored = (connector.excludeGlobs ?? [
-      '**/node_modules/**', '**/.git/**', '**/dist/**', '**/*.tmp',
-    ]);
+    // chokidar 4 compares ignored strings with the whole path, so the globs are matched here
+    const ignored = (filePath: string): boolean => isExcluded(filePath, connector);
 
     const watcher = chokidar.watch(connector.path, {
       ignored,
@@ -161,8 +177,7 @@ export class ConnectorManager extends EventEmitter {
 
     // Check include globs if specified
     if (connector.includeGlobs?.length) {
-      const name = basename(filePath);
-      return connector.includeGlobs.some((g: string) => simpleGlobMatch(name, g));
+      return connector.includeGlobs.some((g: string) => globMatch(filePath, connector.path, g));
     }
     return true;
   }
@@ -183,11 +198,12 @@ export class ConnectorManager extends EventEmitter {
         for (const entry of entries) {
           if (IGNORED.has(entry.name)) continue;
           const fullPath = join(dir, entry.name);
+          if (isExcluded(fullPath, connector)) continue;
           if (entry.isDirectory()) {
             walk(fullPath, depth + 1);
           } else if (entry.isFile()) {
             const ext = extname(entry.name).toLowerCase();
-            if (INGESTIBLE.has(ext)) files.push(fullPath);
+            if (INGESTIBLE.has(ext) && this.shouldIngest(fullPath, connector)) files.push(fullPath);
           }
         }
       } catch {}

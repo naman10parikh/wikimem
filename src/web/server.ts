@@ -1,12 +1,12 @@
 import express from 'express';
 import { readFileSync, existsSync, writeFileSync, mkdirSync, readdirSync, statSync, renameSync, unlinkSync as fsUnlinkSync, chmodSync } from 'node:fs';
-import { join, resolve, extname, basename, dirname, relative } from 'node:path';
+import { join, resolve, extname, basename, dirname, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { getVaultConfig, getVaultStats, ensureVaultDirs, listWikiPages, readWikiPage, writeWikiPage, readPageVersions, wikilinkTarget } from '../core/vault.js';
 import type { VaultConfig } from '../core/vault.js';
 import { getBundledCredentials, getBundledDeviceFlowClientId, hasBundledDefaults } from '../core/oauth-defaults.js';
-import type { UserConfig } from '../core/config.js';
+import { loadConfig as readUserConfig, type UserConfig } from '../core/config.js';
 import { isPrivacyAccepted, markPrivacyAccepted, deleteAllVaultData, ensureVaultGitignore } from '../core/privacy.js';
 import { registerOAuthRoutes } from '../mcp/oauth-server.js';
 import { registerMcpHttpRoutes } from '../mcp/http-server.js';
@@ -529,6 +529,8 @@ export function createServer(vaultRoot: string, port: number): void {
       if (!newSlug) { res.status(400).json({ error: 'Invalid title — produces empty slug' }); return; }
       const newPath = join(match.substring(0, match.lastIndexOf('/')), newSlug + '.md');
       if (!resolve(newPath).startsWith(resolve(config.wikiDir))) { res.status(403).json({ error: 'Path traversal denied' }); return; }
+
+      if (newPath !== match && existsSync(newPath)) { res.status(409).json({ error: 'A page with that name already exists' }); return; }
 
       writeFileSync(newPath, newContent, 'utf-8');
       if (newPath !== match) {
@@ -2002,6 +2004,10 @@ export function createServer(vaultRoot: string, port: number): void {
         res.status(403).json({ error: 'Access denied: path outside raw directory' }); return;
       }
       if (!existsSync(resolvedOld)) { res.status(404).json({ error: 'File not found' }); return; }
+      // Same inode = same file (a case-only rename on a case-insensitive disk), which is safe
+      if (existsSync(resolvedNew) && statSync(resolvedNew).ino !== statSync(resolvedOld).ino) {
+        res.status(409).json({ error: 'A file with that name already exists' }); return;
+      }
       mkdirSync(dirname(resolvedNew), { recursive: true });
       renameSync(resolvedOld, resolvedNew);
       try {
@@ -2052,6 +2058,9 @@ export function createServer(vaultRoot: string, port: number): void {
         res.status(403).json({ error: 'Access denied: path outside raw directory' }); return;
       }
       if (!existsSync(resolvedSrc)) { res.status(404).json({ error: 'Source file not found' }); return; }
+      if (resolvedDest !== resolvedSrc && existsSync(resolvedDest)) {
+        res.status(409).json({ error: 'A file with that name already exists in the target folder' }); return;
+      }
       mkdirSync(dirname(resolvedDest), { recursive: true });
       renameSync(resolvedSrc, resolvedDest);
       try {
@@ -2090,6 +2099,9 @@ export function createServer(vaultRoot: string, port: number): void {
       }
       mkdirSync(destDir, { recursive: true });
       const destPath = join(destDir, basename(match));
+      if (destPath !== resolve(match) && existsSync(destPath)) {
+        res.status(409).json({ error: 'A page with that name already exists in the target category' }); return;
+      }
       renameSync(match, destPath);
 
       // Update frontmatter category/type
@@ -2266,8 +2278,7 @@ export function createServer(vaultRoot: string, port: number): void {
 
     // 3. User-configured credentials in config.yaml
     try {
-      const { loadConfig: lc } = require('../core/config.js') as { loadConfig: (p: string) => Record<string, unknown> };
-      const userConfig = lc(config.configPath);
+      const userConfig = readUserConfig(config.configPath) as Record<string, unknown>;
       const configId = userConfig[providerConfig.clientIdKey] as string | undefined;
       const configSecret = userConfig[providerConfig.clientSecretKey] as string | undefined;
       if (configId && configSecret) return { clientId: configId, clientSecret: configSecret };
@@ -2503,8 +2514,7 @@ export function createServer(vaultRoot: string, port: number): void {
 
     // 3. config.yaml (user-configured)
     try {
-      const { loadConfig: lc } = require('../core/config.js') as { loadConfig: (p: string) => Record<string, unknown> };
-      const userConfig = lc(config.configPath);
+      const userConfig = readUserConfig(config.configPath) as Record<string, unknown>;
       const configId = userConfig['github_client_id'] as string | undefined;
       if (configId) return configId;
     } catch { /* config load failure is non-fatal */ }
@@ -3392,6 +3402,11 @@ export function createServer(vaultRoot: string, port: number): void {
         res.status(400).json({ error: 'Missing pageAPath, pageBPath, or resolution' });
         return;
       }
+      const wikiRoot = resolve(config.wikiDir) + sep;
+      if (!resolve(pageAPath).startsWith(wikiRoot) || !resolve(pageBPath).startsWith(wikiRoot)) {
+        res.status(403).json({ error: 'Access denied: path outside wiki directory' });
+        return;
+      }
 
       const { readFileSync, writeFileSync } = await import('node:fs');
       const matter = (await import('gray-matter')).default;
@@ -3856,7 +3871,9 @@ export function createServer(vaultRoot: string, port: number): void {
       const now = new Date().toISOString().split('T')[0] ?? '';
       const dateDir = joinPath(config.rawDir, now);
       mkdir(dateDir, { recursive: true });
-      const filePath = joinPath(dateDir, `github-${payload.event}-${slugify(payload.title.substring(0, 40))}.md`);
+      // Hash of the delivery: two events never share a file, and a redelivery of one event still does
+      const deliveryId = createHash('sha256').update(payload.rawBody ?? markdown).digest('hex').slice(0, 12);
+      const filePath = joinPath(dateDir, `github-${payload.event}-${slugify(payload.title.substring(0, 40))}-${deliveryId}.md`);
       write(filePath, markdown, 'utf-8');
 
       res.json({ status: 'received', event: payload.event, title: payload.title });
@@ -3889,7 +3906,9 @@ export function createServer(vaultRoot: string, port: number): void {
       const now = new Date().toISOString().split('T')[0] ?? '';
       const dateDir = joinPath(config.rawDir, now);
       mkdir(dateDir, { recursive: true });
-      const filePath = joinPath(dateDir, `slack-${payload.event}-${slugify(payload.title.substring(0, 40))}.md`);
+      // Hash of the delivery: two events never share a file, and a redelivery of one event still does
+      const deliveryId = createHash('sha256').update(payload.rawBody ?? markdown).digest('hex').slice(0, 12);
+      const filePath = joinPath(dateDir, `slack-${payload.event}-${slugify(payload.title.substring(0, 40))}-${deliveryId}.md`);
       write(filePath, markdown, 'utf-8');
 
       res.json({ status: 'received', event: payload.event, title: payload.title });

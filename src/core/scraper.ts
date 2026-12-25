@@ -164,8 +164,8 @@ export async function runSmartScraper(
     for (const a of sourceActions.actions) {
       allActions.push(a);
       if (a.deposited) totalDeposited++;
-      totalPagesCreated += sourceActions.pagesCreated;
     }
+    totalPagesCreated += sourceActions.pagesCreated;
   }
 
   // Record in audit trail
@@ -281,6 +281,8 @@ async function processSource(
       };
 
       const content = await fetchPageContent(source.url ?? '');
+      // Empty means the fetch failed: report it, never overwrite an earlier good copy
+      if (!content) throw new Error(`No content fetched from ${source.url ?? source.name}`);
       if (!passesGuardrails(source.name, content, source, options.skipGuardrails)) {
         action.skippedReason = 'Topic guardrail: no keyword match';
         actions.push(action);

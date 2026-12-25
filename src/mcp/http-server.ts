@@ -95,7 +95,9 @@ function scopeIncludes(scope: string, needle: string): boolean {
   return scope.split(/\s+/).includes(needle);
 }
 
-function requiredScopeFor(toolName: string): string {
+function requiredScopeFor(toolName: string, args?: Record<string, unknown>): string {
+  // wikimem_ask only reads, unless it is asked to save the answer as a page.
+  if (toolName === 'wikimem_ask' && args?.['fileBack'] === true) return 'write:wiki';
   if (ADMIN_TOOLS.has(toolName)) return 'admin';
   if (WRITE_TOOLS.has(toolName)) return 'write:wiki';
   return 'read:wiki';
@@ -103,7 +105,7 @@ function requiredScopeFor(toolName: string): string {
 
 function isScopeAuthorized(scope: string, needed: string): boolean {
   // `admin` supersedes write, which supersedes read.
-  if (scope.includes('admin')) return true;
+  if (scopeIncludes(scope, 'admin')) return true;
   if (needed === 'read:wiki') {
     return scopeIncludes(scope, 'read:wiki') || scopeIncludes(scope, 'write:wiki');
   }
@@ -176,9 +178,9 @@ export function registerMcpHttpRoutes(app: Express, opts: McpHttpOptions): void 
 
     // Enforce scope for tools/call.
     if (rpc.method === 'tools/call') {
-      const params = rpc.params as { name?: string } | undefined;
+      const params = rpc.params as { name?: string; arguments?: Record<string, unknown> } | undefined;
       const toolName = typeof params?.name === 'string' ? params.name : '';
-      const needed = requiredScopeFor(toolName);
+      const needed = requiredScopeFor(toolName, params?.arguments);
       if (!isScopeAuthorized(auth.ctx.scope, needed)) {
         res.status(403).json({
           jsonrpc: '2.0',

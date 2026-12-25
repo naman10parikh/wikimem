@@ -251,7 +251,7 @@ export function flagContradictions(pagePaths: string[]): PotentialContradiction[
   const pages = pagePaths.map((p) => {
     const page = readWikiPage(p);
     const summary = String(page.frontmatter['summary'] ?? '').toLowerCase();
-    return { path: p, title: page.title, summary };
+    return { path: p, title: String(page.title), summary }; // YAML reads `title: 2026` as a number
   });
 
   for (let i = 0; i < pages.length; i++) {
@@ -402,8 +402,8 @@ function discoverUnexpected(
       pageDataCache.push({
         path: p,
         slug: basename(p, '.md'),
-        title: page.title,
-        tags: Array.isArray(page.frontmatter['tags']) ? (page.frontmatter['tags'] as string[]) : [],
+        title: String(page.title), // YAML reads `title: 2026` and `tags: [2026]` as numbers
+        tags: Array.isArray(page.frontmatter['tags']) ? (page.frontmatter['tags'] as unknown[]).map(String) : [],
         wikilinks: page.wikilinks,
         wordCount: page.wordCount,
         summary: String(page.frontmatter['summary'] ?? ''),
@@ -715,7 +715,7 @@ export interface SemanticContradiction {
  */
 async function detectSemanticContradictions(
   pagePaths: string[],
-  options: ObserverOptions,
+  configPath: string,
   maxPairs = 10,
 ): Promise<SemanticContradiction[]> {
   const results: SemanticContradiction[] = [];
@@ -764,12 +764,7 @@ async function detectSemanticContradictions(
   try {
     const { loadConfig } = await import('./config.js');
     const { createProviderFromUserConfig } = await import('../providers/index.js');
-    const vaultRoot = pagePaths[0] ? pagePaths[0].split('/.wikimem')[0] ?? pagePaths[0].split('/wiki/')[0] ?? '' : '';
-    // Determine config path — use first page's vault context
-    const configPath = pagePaths[0]?.includes('.wikimem')
-      ? pagePaths[0].split('.wikimem')[0] + '.wikimem/config.yaml'
-      : undefined;
-    const userConfig = loadConfig(configPath ?? '');
+    const userConfig = loadConfig(configPath);
     const provider = createProviderFromUserConfig(userConfig);
 
     for (const [a, b] of pairs) {
@@ -935,7 +930,7 @@ export interface SerendipitousConnection {
  */
 async function findSerendipitousConnections(
   pagePaths: string[],
-  options: ObserverOptions,
+  configPath: string,
   maxAttempts = 3,
 ): Promise<SerendipitousConnection[]> {
   const results: SerendipitousConnection[] = [];
@@ -980,10 +975,7 @@ async function findSerendipitousConnections(
   try {
     const { loadConfig } = await import('./config.js');
     const { createProviderFromUserConfig } = await import('../providers/index.js');
-    const configPath = pagePaths[0]?.includes('.wikimem')
-      ? pagePaths[0].split('.wikimem')[0] + '.wikimem/config.yaml'
-      : undefined;
-    const userConfig = loadConfig(configPath ?? '');
+    const userConfig = loadConfig(configPath);
     const provider = createProviderFromUserConfig(userConfig);
 
     for (const [pathA, pathB] of pairs) {
@@ -1289,6 +1281,9 @@ export interface ObserverOptions {
 
 const COST_PER_IMPROVEMENT_ESTIMATE = 0.15;
 
+/** Output cap for one page rewrite. A reply that reaches it was probably cut off. */
+const IMPROVE_MAX_TOKENS = 4096;
+
 // ─── LLM-Powered Improvement ──────────────────────────────────────────────────
 
 export interface ImprovementResult {
@@ -1377,10 +1372,24 @@ Return the improved complete page content.`;
       const provider = createProviderFromUserConfig(userConfig);
       const response = await provider.chat([
         { role: 'user', content: prompt },
-      ], { systemPrompt: IMPROVE_SYSTEM_PROMPT, maxTokens: 4096 });
+      ], { systemPrompt: IMPROVE_SYSTEM_PROMPT, maxTokens: IMPROVE_MAX_TOKENS });
       improved = response.content;
 
-      if (improved && improved.trim().length > fullContent.length * 0.5) {
+      // Someone saved the page while the model was working: keep their version
+      if (readFileSync(weak.page, 'utf-8') !== fullContent) {
+        results.push({
+          page: weak.page,
+          title: weak.title,
+          originalScore: weak.score,
+          action: 'Page changed during improvement, skipped',
+          improved: false,
+        });
+        continue;
+      }
+
+      // Improving only adds, so a cut-off or shorter reply has lost part of the page: keep the original
+      const cutOff = response.tokensUsed.output >= IMPROVE_MAX_TOKENS;
+      if (improved && !cutOff && improved.trim().length >= fullContent.trim().length) {
         writeFileSync(weak.page, improved.trim(), 'utf-8');
         // Re-score to get newScore
         const reScored = scorePage(weak.page, incomingLinks);
@@ -1523,7 +1532,7 @@ export async function runObserver(config: VaultConfig, options?: ObserverOptions
   const vaultPatterns = detectVaultPatterns(allPaths, existingTitlesSet);
 
   // 2. Semantic contradiction detection (LLM, budget-gated — max 8 pairs)
-  const semanticContradictions = await detectSemanticContradictions(reviewPaths, options ?? {}, 8);
+  const semanticContradictions = await detectSemanticContradictions(reviewPaths, config.configPath, 8);
 
   // 3. Knowledge-gap suggestions: top 5 most-referenced missing wikilinks
   const missingPageSuggestions = suggestMissingPages(allPaths, gaps);
@@ -1532,7 +1541,7 @@ export async function runObserver(config: VaultConfig, options?: ObserverOptions
   const stalePages = scanTemporalStaleness(allPaths, incomingLinks, 30);
 
   // 5. Serendipitous connections: random cross-category pairs via LLM (max 3)
-  const serendipitousConnections = await findSerendipitousConnections(allPaths, options ?? {}, 3);
+  const serendipitousConnections = await findSerendipitousConnections(allPaths, config.configPath, 3);
 
   const avgScore =
     scores.length > 0

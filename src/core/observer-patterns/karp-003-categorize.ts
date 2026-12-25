@@ -101,8 +101,10 @@ function scoreCategories(
   const scores = new Map<Category, number>();
   for (const c of ALL_CATEGORIES) scores.set(c, 0);
 
+  // Only folders inside the wiki are hints, not the folders the vault itself sits in
+  const pathInWiki = pagePath.slice(Math.max(0, pagePath.lastIndexOf('/wiki/')));
   for (const hint of PATH_HINTS) {
-    if (hint.pattern.test(pagePath)) {
+    if (hint.pattern.test(pathInWiki)) {
       scores.set(hint.category, (scores.get(hint.category) ?? 0) + hint.boost);
     }
   }
@@ -143,7 +145,8 @@ function pickCategory(
 
 function writeCategoryToPage(pagePath: string, category: Category): void {
   const raw = readFileSync(pagePath, 'utf-8');
-  const { data, content } = matter(raw);
+  // Passing options skips gray-matter's cache, which returns broken YAML as empty data on a second read
+  const { data, content } = matter(raw, {});
   data['category'] = category;
   const output = matter.stringify(content, data);
   writeFileSync(pagePath, output, 'utf-8');

@@ -56,13 +56,15 @@ export function readWikiPage(filePath: string): WikiPage {
   const { data, content } = matter(raw);
   const wikilinks = extractWikilinks(content);
   const wordCount = content.split(/\s+/).filter(Boolean).length;
-  const title = (data['title'] as string) ?? basename(filePath, extname(filePath));
+  // YAML reads `title: 1984` as a number and `title: 2026-01-05` as a Date
+  const rawTitle: unknown = data['title'] ?? basename(filePath, extname(filePath));
+  const title = rawTitle instanceof Date ? rawTitle.toISOString().slice(0, 10) : String(rawTitle);
 
   return {
     path: filePath,
     title,
     content,
-    frontmatter: data,
+    frontmatter: structuredClone(data), // gray-matter caches data by file text; a caller's edits must not reach later reads
     wikilinks,
     wordCount,
   };
@@ -229,7 +231,8 @@ export function getVaultStats(config: VaultConfig): VaultStats {
 
   const rawFiles = existsSync(config.rawDir)
     ? readdirSync(config.rawDir, { recursive: true }).filter(
-        (f) => typeof f === 'string' && !f.startsWith('.'),
+        (f) => typeof f === 'string' && !f.startsWith('.') && !basename(f).startsWith('.') && !f.endsWith('.meta.json')
+          && statSync(join(config.rawDir, f), { throwIfNoEntry: false })?.isFile(),
       ).length
     : 0;
 

@@ -57,8 +57,8 @@ async function processWithFetch(url: string): Promise<ProcessedUrl> {
   const html = await response.text();
 
   // Extract title
-  const titleMatch = html.match(/<title>(.*?)<\/title>/i);
-  const title = titleMatch?.[1] ?? new URL(url).hostname;
+  const titleMatch = html.match(/<title(?:\s[^>]*)?>([\s\S]*?)<\/title>/i);
+  const title = titleMatch?.[1]?.replace(/\s+/g, ' ').trim() || new URL(url).hostname;
 
   // Strip HTML to get text content
   const content = stripHtml(html);
