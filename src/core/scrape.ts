@@ -165,6 +165,7 @@ async function scrapeUrl(source: SourceConfig, destDir: string): Promise<number>
 
   try {
     const response = await fetch(source.url);
+    if (!response.ok) return 0;
     const text = await response.text();
     const fileName = `${slugify(source.name)}.md`;
     writeFileSync(join(destDir, fileName), `# ${source.name}\n\nSource: ${source.url}\n\n${stripHtml(text).substring(0, 10000)}`, 'utf-8');

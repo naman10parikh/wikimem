@@ -74,7 +74,9 @@ export function registerImproveCommand(program: Command): void {
           }
 
           for (const action of result.actions) {
-            const prefix = options.dryRun ? chalk.dim('[dry-run]') : chalk.green('[applied]');
+            const prefix = options.dryRun
+              ? chalk.dim('[dry-run]')
+              : action.applied ? chalk.green('[applied]') : chalk.red('[failed]');
             console.log(`  ${prefix} ${action.type}: ${action.description}`);
           }
         }

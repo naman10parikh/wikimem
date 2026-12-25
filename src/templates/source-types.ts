@@ -141,6 +141,15 @@ Raw notes are messy — your job is to extract structure and meaning. Link to ex
   },
 ];
 
+/** True when the keyword starts a word: "RT" is not in "important", and "@" is not in "ops@example.com". */
+function hasKeyword(text: string, keyword: string): boolean {
+  for (let i = text.indexOf(keyword); i !== -1; i = text.indexOf(keyword, i + 1)) {
+    // An emoji may follow a word directly, and scripts such as Japanese put no space before a Latin word
+    if (i === 0 || !/^[\p{L}\p{N}@]/u.test(keyword) || !/[\p{Script=Latin}\p{N}]/u.test(text.charAt(i - 1))) return true;
+  }
+  return false;
+}
+
 /**
  * Detect source type from content and metadata.
  * Returns the best-matching template or null for generic.
@@ -161,7 +170,7 @@ export function detectSourceType(
 
     // Check keywords in content
     for (const keyword of template.detectionKeywords) {
-      if (lowerContent.includes(keyword.toLowerCase())) score += 1;
+      if (hasKeyword(lowerContent, keyword.toLowerCase())) score += 1;
     }
 
     // Check MIME type

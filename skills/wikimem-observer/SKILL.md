@@ -27,7 +27,7 @@ Do **not** invoke to add new content (that is `wikimem-ingest-pipeline`) or to a
    VAULT=$(find . -name "AGENTS.md" -maxdepth 3 | head -1 | xargs dirname 2>/dev/null || echo ".")
    ```
 
-2. **Always observe before improving (edits no page; up to 11 small LLM calls if `ANTHROPIC_API_KEY` is set, otherwise free):** get the report first so the user sees the diagnosis before any spend or change.
+2. **Always observe before improving (edits no page; up to 11 small LLM calls if the provider set in the vault's `config.yaml` (default: Claude) can be used, otherwise free):** get the report first so the user sees the diagnosis before any spend or change.
    ```bash
    wikimem observe --vault "$VAULT" --max-pages 100        # scores + orphans + gaps, edits no page
    wikimem observe --vault "$VAULT" --json                  # same, machine-readable

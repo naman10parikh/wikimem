@@ -100,6 +100,10 @@ async function _ingestSourceInner(
       const dateDir = join(config.rawDir, now);
       mkdirSync(dateDir, { recursive: true });
       rawPath = join(dateDir, basename(source));
+      // Another source with this name may be saved already: never write over it
+      for (let n = 2; existsSync(rawPath) && !readFileSync(rawPath).equals(readFileSync(source)); n++) {
+        rawPath = join(dateDir, `${basename(source, extname(source))}-${n}${extname(source)}`);
+      }
       needsCopyToRaw = true;
     }
 
@@ -180,6 +184,15 @@ async function _ingestSourceInner(
     }
   }
 
+  // raw/ is immutable: a different source with the same name gets its own file
+  if (needsCopyToRaw) {
+    rawPath = freeRawPath(rawPath, (existing) =>
+      isUrl
+        ? readFileSync(existing, 'utf-8') === content
+        : statSync(existing).size === statSync(source).size && readFileSync(existing).equals(readFileSync(source)),
+    );
+  }
+
   pipelineEvents.emitStep('extract', 'done', `Extracted: "${title}"`);
   pipelineEvents.emitStep('dedup', 'running', 'Checking for duplicates...');
 
@@ -190,6 +203,8 @@ async function _ingestSourceInner(
     const skipSelf = needsCopyToRaw ? undefined : rawPath;
     const isDuplicate = await checkDuplicate(content, existingPages, provider, config.rawDir, skipSelf);
     if (isDuplicate.duplicate) {
+      // The same source ingested again: the file at rawPath is the accepted copy, not a rejected one
+      const acceptedBefore = needsCopyToRaw && existsSync(rawPath) && !wasRejected(rawPath);
       // Copy to raw/ so we can write meta alongside it
       if (needsCopyToRaw) {
         if (isUrl) {
@@ -203,6 +218,7 @@ async function _ingestSourceInner(
         title,
         rejected: true,
         rejection_reason: isDuplicate.reason,
+        ...(acceptedBefore ? { accepted_before: true } : {}),
         similar_to: isDuplicate.similarPage,
         similarity_score: isDuplicate.score,
         source: rawPath,
@@ -228,18 +244,6 @@ async function _ingestSourceInner(
   }
 
   pipelineEvents.emitStep('dedup', options.force ? 'skipped' : 'done', options.force ? 'Skipped (--force)' : 'No duplicates found');
-  pipelineEvents.emitStep('copy-raw', 'running', 'Copying to raw/...');
-
-  // Step 2.5: Copy source to raw/ now that dedup passed
-  if (needsCopyToRaw) {
-    if (isUrl) {
-      writeFileSync(rawPath, content, 'utf-8');
-    } else {
-      copyFileSync(source, rawPath);
-    }
-  }
-
-  pipelineEvents.emitStep('copy-raw', needsCopyToRaw ? 'done' : 'skipped', needsCopyToRaw ? `Saved to raw/${now}/` : 'Already in raw/');
   pipelineEvents.emitStep('llm-compile', 'running', 'Asking LLM to analyze and generate wiki pages...');
 
   // Step 3: Ask LLM to process and integrate into wiki
@@ -286,6 +290,27 @@ async function _ingestSourceInner(
     durationMs: llmDuration,
   });
 
+  pipelineEvents.emitStep('copy-raw', 'running', 'Copying to raw/...');
+
+  // Step 3.5: Copy source to raw/ only once the LLM has answered. A copy left by a failed call would make
+  // the retry look like a duplicate.
+  if (needsCopyToRaw) {
+    // Another ingest may have taken the name while the LLM was answering: never write over it
+    const suffix = extname(rawPath);
+    const stem = rawPath.slice(0, rawPath.length - suffix.length);
+    const holdsSource = (): boolean =>
+      readFileSync(rawPath).equals(isUrl ? Buffer.from(content, 'utf-8') : readFileSync(source));
+    for (let n = 2; existsSync(rawPath) && !holdsSource(); n++) {
+      rawPath = `${stem}-${n}${suffix}`;
+    }
+    if (isUrl) {
+      writeFileSync(rawPath, content, 'utf-8');
+    } else {
+      copyFileSync(source, rawPath);
+    }
+  }
+
+  pipelineEvents.emitStep('copy-raw', needsCopyToRaw ? 'done' : 'skipped', needsCopyToRaw ? `Saved to raw/${now}/` : 'Already in raw/');
   pipelineEvents.emitStep('write-pages', 'running', 'Writing wiki pages...');
 
   // Step 4: Parse LLM response into wiki pages
@@ -411,6 +436,24 @@ async function _ingestSourceInner(
   return { title, pagesUpdated, linksAdded, rawPath };
 }
 
+/** The wanted raw/ path, or the first numbered one that is free or already holds the same source */
+function freeRawPath(wanted: string, isSame: (existing: string) => boolean): string {
+  const holdsSame = (path: string): boolean => {
+    try {
+      return isSame(path);
+    } catch {
+      return false; // Unreadable, so never write over it
+    }
+  };
+  const ext = extname(wanted);
+  const stem = wanted.slice(0, wanted.length - ext.length);
+  let path = wanted;
+  for (let n = 2; existsSync(path) && !holdsSame(path); n++) {
+    path = `${stem}-${n}${ext}`;
+  }
+  return path;
+}
+
 interface DuplicateCheck {
   duplicate: boolean;
   reason: string;
@@ -474,6 +517,16 @@ async function checkDuplicate(
   return { duplicate: false, reason: '' };
 }
 
+/** True when a raw file was turned away, and was not accepted on an earlier run */
+function wasRejected(rawFile: string): boolean {
+  try {
+    const meta = JSON.parse(readFileSync(rawFile + '.meta.json', 'utf-8')) as Record<string, unknown>;
+    return meta['rejected'] === true && meta['accepted_before'] !== true;
+  } catch {
+    return false; // No metadata, or unreadable
+  }
+}
+
 /** Walk raw/ and compare content to detect exact duplicate sources */
 function findExistingRawHash(
   rawDir: string,
@@ -494,6 +547,8 @@ function findExistingRawHash(
       } else if (!entry.endsWith('.meta.json') && !entry.startsWith('.')) {
         // Skip the file we're currently ingesting
         if (skipResolved && resolve(full) === skipResolved) continue;
+        // A raw file that was itself turned away never reached the wiki, so it cannot rule this one out
+        if (skipResolved && wasRejected(full)) continue;
         try {
           const existing = readFileSync(full, 'utf-8').trim();
           if (existing === newNorm) return basename(full);
@@ -583,13 +638,23 @@ interface ParsedPage {
   content: string;
 }
 
+/** Where a page block ends: the first bare fence that does not close a ```lang code block inside the page */
+function findPageEnd(block: string): number {
+  let inCode = false;
+  for (const fence of block.matchAll(/```[ \t]*([^\s`]*)/g)) {
+    if (inCode) inCode = false;
+    else if (fence[1]) inCode = true;
+    else return fence.index;
+  }
+  return block.length;
+}
+
 function parseLLMPages(response: string): ParsedPage[] {
   const pages: ParsedPage[] = [];
   const pageBlocks = response.split('```page').slice(1);
 
   for (const block of pageBlocks) {
-    const endIdx = block.indexOf('```');
-    const pageContent = endIdx >= 0 ? block.substring(0, endIdx) : block;
+    const pageContent = block.substring(0, findPageEnd(block));
 
     const lines = pageContent.trim().split('\n');
     const titleLine = lines.find((l) => l.startsWith('TITLE:'));
@@ -666,7 +731,11 @@ export function isAlreadyIngested(logPath: string, filePath: string): boolean {
   if (!existsSync(logPath)) return false;
   const log = readFileSync(logPath, 'utf-8');
   const fileName = basename(filePath);
-  return log.includes(fileName);
+  // Compare whole names: "notes.md" is not "meeting-notes.md"
+  return log.split('\n').some((line) => {
+    const source = line.match(/^Processed (.+)\. Created\/updated \d+ pages\.$/)?.[1];
+    return source !== undefined && basename(source) === fileName;
+  });
 }
 
 // --- Duplicate Listing ---

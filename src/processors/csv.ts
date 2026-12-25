@@ -70,23 +70,24 @@ function stripBom(text: string): string {
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
 
-/** Sniff the most likely delimiter from the first few lines. */
+/**
+ * Sniff the most likely delimiter: the one found on the most lines. Raw counts
+ * mislead, because data rows can hold more decimal commas than delimiters.
+ * A tie goes to the one used most in the first line that has any.
+ */
 function detectDelimiter(text: string): string {
-  const sample = text.substring(0, 2000);
-  const commas = (sample.match(/,/g) ?? []).length;
-  const tabs = (sample.match(/\t/g) ?? []).length;
-  const semicolons = (sample.match(/;/g) ?? []).length;
-  const pipes = (sample.match(/\|/g) ?? []).length;
+  const lines = text.substring(0, 2000).replace(/"[^"]*"/g, '').split(/\r\n|\r|\n/);
+  if (text.length > 2000 && lines.length > 1) lines.pop(); // cut off mid-line
+  const header = lines.find((line) => /[,\t;|]/.test(line)) ?? '';
 
-  const counts: Array<[string, number]> = [
-    [',', commas],
-    ['\t', tabs],
-    [';', semicolons],
-    ['|', pipes],
-  ];
-  counts.sort((a, b) => b[1] - a[1]);
+  const counts = [',', '\t', ';', '|'].map((delimiter) => ({
+    delimiter,
+    lines: lines.filter((line) => line.includes(delimiter)).length,
+    inHeader: header.split(delimiter).length - 1,
+  }));
+  counts.sort((a, b) => b.lines - a.lines || b.inHeader - a.inHeader);
   const best = counts[0];
-  return best && best[1] > 0 ? best[0] : ',';
+  return best && best.lines > 0 ? best.delimiter : ',';
 }
 
 /** Parse CSV text into a 2-D array of strings, respecting quoted fields. */

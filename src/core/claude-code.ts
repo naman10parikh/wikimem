@@ -151,11 +151,14 @@ export async function runWithClaudeCode(
     let stdout = '';
     let stderr = '';
 
-    proc.stdout.on('data', (chunk: Buffer) => {
-      stdout += chunk.toString();
+    // Decode as a stream: a character can be split between two chunks
+    proc.stdout.setEncoding('utf-8');
+    proc.stderr.setEncoding('utf-8');
+    proc.stdout.on('data', (chunk: string) => {
+      stdout += chunk;
     });
-    proc.stderr.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString();
+    proc.stderr.on('data', (chunk: string) => {
+      stderr += chunk;
     });
 
     proc.on('error', (err) => {

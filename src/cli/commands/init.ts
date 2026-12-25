@@ -26,6 +26,8 @@ interface InitOptions {
   include?: string;
   exclude?: string;
   keepClone?: boolean;
+  /** Set by the interactive picker, not by a flag */
+  provider?: string;
 }
 
 interface FileCategory {
@@ -148,7 +150,7 @@ function printBanner(): void {
   console.log();
 }
 
-function scaffoldVault(root: string, template: string): void {
+function scaffoldVault(root: string, template: string, provider?: string): void {
   const dirs = [
     join(root, 'raw'),
     join(root, 'wiki'),
@@ -173,7 +175,12 @@ function scaffoldVault(root: string, template: string): void {
   }
 
   writeFileSync(join(root, 'AGENTS.md'), getDefaultAgentsMd(template), 'utf-8');
-  writeFileSync(join(root, 'config.yaml'), getDefaultConfig(template), 'utf-8');
+  const defaultConfig = getDefaultConfig(template);
+  writeFileSync(
+    join(root, 'config.yaml'),
+    provider ? defaultConfig.replace(/^provider: claude\b/m, `provider: ${provider}`) : defaultConfig,
+    'utf-8',
+  );
 
   const now = new Date().toISOString().split('T')[0];
   writeFileSync(
@@ -190,8 +197,8 @@ function scaffoldVault(root: string, template: string): void {
 
   setupObsidian(root);
 
-  writeFileSync(
-    join(root, '.gitignore'),
+  const gitignorePath = join(root, '.gitignore');
+  const gitignoreBlock =
     [
       '# wikimem — safe to commit: wiki/ and AGENTS.md only',
       '',
@@ -228,9 +235,16 @@ function scaffoldVault(root: string, template: string): void {
       '',
       '# Node',
       'node_modules/',
-    ].join('\n') + '\n',
-    'utf-8',
-  );
+    ].join('\n') + '\n';
+  // Keep the rules a project already has and add ours after them
+  const existingIgnore = existsSync(gitignorePath) ? readFileSync(gitignorePath, 'utf-8') : '';
+  if (!existingIgnore.includes(gitignoreBlock)) {
+    writeFileSync(
+      gitignorePath,
+      existingIgnore ? `${existingIgnore.trimEnd()}\n\n${gitignoreBlock}` : gitignoreBlock,
+      'utf-8',
+    );
+  }
 }
 
 export function registerInitCommand(program: Command): void {
@@ -314,14 +328,25 @@ export function registerInitCommand(program: Command): void {
 
         clack.outro(chalk.green('Setting up your vault...'));
 
-        if (apiKey || providerChoice === 'ollama') {
-          (options as Record<string, unknown>)._provider = String(providerChoice);
-          (options as Record<string, unknown>)._apiKey = apiKey;
+        if (providerChoice !== 'skip') {
+          options.provider = providerChoice === 'anthropic' ? 'claude' : String(providerChoice);
+        }
+        if (apiKey) {
+          // Keys come from the environment and are never written to a file
+          const envVar = providerChoice === 'anthropic' ? 'ANTHROPIC_API_KEY' : 'OPENAI_API_KEY';
+          process.env[envVar] = apiKey.trim();
+          console.log(chalk.yellow(`Your key is used for this run only and is not saved. Set ${envVar} in your shell for later runs.`));
         }
       }
 
       if (existsSync(join(root, 'AGENTS.md')) && !options.force) {
         console.error(chalk.red('Vault already exists. Use --force to overwrite.'));
+        process.exit(1);
+      }
+
+      const existingFiles = ['config.yaml', 'wiki/index.md', 'wiki/log.md'].filter((f) => existsSync(join(root, f)));
+      if (existingFiles.length > 0 && !options.force) {
+        console.error(chalk.red(`Would overwrite existing files: ${existingFiles.join(', ')}. Use --force to overwrite.`));
         process.exit(1);
       }
 
@@ -336,7 +361,7 @@ export function registerInitCommand(program: Command): void {
       }
 
       if (options.fromFolder) {
-        await initFromFolder(root, template, options.fromFolder, maxFileSize);
+        await initFromFolder(root, template, options.fromFolder, maxFileSize, options.provider);
         return;
       }
 
@@ -346,12 +371,13 @@ export function registerInitCommand(program: Command): void {
           include: parseGlobList(options.include),
           exclude: parseGlobList(options.exclude),
           keepClone: options.keepClone ?? false,
+          provider: options.provider,
         });
         return;
       }
 
       console.log(chalk.blue(`Initializing vault in ${root === '.' ? 'current directory' : root} (template: ${template})...`));
-      scaffoldVault(root, template);
+      scaffoldVault(root, template, options.provider);
 
       const absRoot = resolve(root);
       console.log(chalk.green('✓ Vault initialized successfully!'));
@@ -382,6 +408,7 @@ async function initFromFolder(
   template: string,
   folderPath: string,
   maxFileSize: number,
+  provider?: string,
 ): Promise<void> {
   const absFolder = resolve(folderPath);
   if (!existsSync(absFolder)) {
@@ -401,7 +428,7 @@ async function initFromFolder(
   console.log();
 
   console.log(chalk.blue(`Creating vault in ${root === '.' ? 'current directory' : root}...`));
-  scaffoldVault(root, template);
+  scaffoldVault(root, template, provider);
 
   const rawRoot = join(root, 'raw');
   const copyResult = copyFilesIntoRaw(scan.files, absFolder, rawRoot, maxFileSize);
@@ -565,6 +592,7 @@ interface RepoOptions {
   include: string[] | undefined;
   exclude: string[] | undefined;
   keepClone: boolean;
+  provider: string | undefined;
 }
 
 async function initFromRepo(
@@ -579,17 +607,19 @@ async function initFromRepo(
 
   if (isUrl) {
     console.log(chalk.blue(`Cloning ${repoPath}...`));
-    const { execSync } = await import('node:child_process');
+    const { execFileSync } = await import('node:child_process');
     tmpDir = join(root, '.wikimem-clone-tmp');
     mkdirSync(root, { recursive: true });
     try {
       const cloneUrl = withGitHubToken(repoPath, process.env['GITHUB_TOKEN']);
-      execSync(`git clone --depth 1 ${cloneUrl} ${JSON.stringify(tmpDir)}`, { stdio: 'pipe' });
+      execFileSync('git', ['clone', '--depth', '1', cloneUrl, tmpDir], { stdio: 'pipe' });
       localPath = tmpDir;
     } catch (err) {
       console.error(chalk.red('Failed to clone repository. Check URL and git access.'));
       if (err instanceof Error && err.message) {
-        console.error(chalk.dim(`  ${err.message.substring(0, 200)}`));
+        // The message repeats the clone URL, which may carry a token
+        const message = err.message.replace(/\/\/[^/\s]*@/g, '//***@');
+        console.error(chalk.dim(`  ${message.substring(0, 200)}`));
       }
       process.exit(1);
     }
@@ -604,7 +634,7 @@ async function initFromRepo(
   console.log(chalk.blue(`Scanning repository at ${localPath}...`));
 
   const effectiveTemplate = template === 'personal' ? 'codebase' : template;
-  scaffoldVault(root, effectiveTemplate);
+  scaffoldVault(root, effectiveTemplate, repoOptions.provider);
 
   const scan = scanFolder(localPath, 5000);
   console.log(chalk.green(`  ${formatScanSummary(scan.summary)}`));

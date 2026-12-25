@@ -1,3 +1,4 @@
+import { relative } from 'node:path';
 import { watch } from 'chokidar';
 import chalk from 'chalk';
 import type { LLMProvider } from '../providers/types.js';
@@ -9,7 +10,9 @@ export async function watchRawDirectory(
   provider: LLMProvider,
 ): Promise<void> {
   const watcher = watch(config.rawDir, {
-    ignored: /(^|[\/\\])\../, // ignore dotfiles
+    // ignore dotfiles inside raw/, but not a vault that sits under a dot folder. A plain '..' is the vault
+    // folder, which chokidar watches when raw/ does not exist yet
+    ignored: (path: string) => /(^|[\/\\])\.(?!\.([\/\\]|$))./.test(relative(config.rawDir, path)),
     persistent: true,
     ignoreInitial: true,
     awaitWriteFinish: {

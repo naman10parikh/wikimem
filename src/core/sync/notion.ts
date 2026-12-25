@@ -136,7 +136,8 @@ async function syncPage(page: NotionPage, outDir: string, token: string): Promis
   const blocks = await fetchBlocks(page.id, token);
   const md = blocks.map(blockToMd).filter(Boolean).join('\n\n');
   const content = frontmatter(page.id, page.last_edited_time, title) + `# ${title}\n\n${md}\n`;
-  const fp = join(outDir, `${slugify(title)}.md`);
+  // Titles are not unique, so the page ID keeps pages from overwriting each other
+  const fp = join(outDir, `${slugify(title) || 'untitled'}-${page.id}.md`);
   writeFileSync(fp, content, 'utf-8');
   return fp;
 }

@@ -22,6 +22,8 @@ export interface ImproveResult {
 interface ImproveOptions {
   threshold: number;
   dryRun: boolean;
+  /** Only propose and apply actions for the page with this title or file name */
+  page?: string;
 }
 
 export async function improveWiki(
@@ -82,7 +84,17 @@ export async function improveWiki(
   }
 
   // Phase 3: Improve — use LLM Council to propose improvements
-  const actions = await proposeImprovements(config, provider, lintResult, dimensions);
+  let scopedLint: { issues: typeof lintResult.issues } = lintResult;
+  if (options.page) {
+    const target = options.page.toLowerCase();
+    const targetPaths = new Set(
+      pageScores
+        .filter((ps) => String(ps.title).toLowerCase() === target || basename(ps.page, '.md').toLowerCase() === target)
+        .map((ps) => ps.page),
+    );
+    scopedLint = { issues: lintResult.issues.filter((i) => i.page !== undefined && targetPaths.has(i.page)) };
+  }
+  const actions = await proposeImprovements(config, provider, scopedLint, dimensions, !options.page);
 
   // Phase 4: Apply (unless dry-run)
   if (!options.dryRun) {
@@ -142,6 +154,7 @@ async function proposeImprovements(
   provider: LLMProvider,
   lintResult: { issues: Array<{ category: string; message: string; page?: string }> },
   dimensions: Record<string, number>,
+  wikiWide: boolean,
 ): Promise<ImproveAction[]> {
   const actions: ImproveAction[] = [];
 
@@ -180,7 +193,7 @@ async function proposeImprovements(
   }
 
   // If cross-linking score is low, suggest connections
-  if ((dimensions['crossLinking'] ?? 0) < 60) {
+  if (wikiWide && (dimensions['crossLinking'] ?? 0) < 60) {
     actions.push({
       type: 'cross-link',
       description: 'Wiki has few cross-references. Consider adding [[wikilinks]] between related pages.',

@@ -1,3 +1,5 @@
+import { stringify } from 'yaml';
+
 export function getDefaultConfig(template: string): string {
   return `# wikimem configuration
 # Docs: https://github.com/naman10parikh/wikimem
@@ -27,8 +29,8 @@ embeddings:
 
 # Vault Settings
 vault:
-  name: "My ${capitalize(template)} Wiki"
-  template: ${template}   # personal | research | business | codebase
+  name: ${JSON.stringify(`My ${capitalize(template)} Wiki`)}
+  template: ${stringify(template, { lineWidth: 0 }).trimEnd()}   # personal | research | business | codebase
 
 # Automation 2: External Source Scraping
 # Configure sources to scrape on schedule

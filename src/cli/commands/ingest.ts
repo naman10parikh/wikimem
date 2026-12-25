@@ -146,8 +146,8 @@ export function registerIngestCommand(program: Command): void {
           const fileName = basename(file);
           const progress = `[${i + 1}/${files.length}]`;
 
-          // Skip already-ingested files
-          if (isAlreadyIngested(config.logPath, file)) {
+          // Skip already-ingested files (unless --force)
+          if (!options.force && isAlreadyIngested(config.logPath, file)) {
             console.log(chalk.dim(`${progress} Skipping ${fileName} (already ingested)`));
             batch.skipped++;
             batch.results.push({ file, error: 'already ingested' });

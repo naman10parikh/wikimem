@@ -201,6 +201,16 @@ function legacyApiKeyForProvider(
   return {};
 }
 
+/** The config.yaml key that belongs to the overriding provider; never another provider's key. */
+function configKeyForOverride(userConfig: UserConfig, override: string): string | undefined {
+  const keys = userConfig.providers?.keys;
+  const legacy = legacyApiKeyForProvider(userConfig.provider, userConfig.api_key);
+  const id = normalizeProviderId(override);
+  if (id === 'claude') return keys?.anthropic ?? legacy.anthropic;
+  if (id === 'openai') return keys?.openai ?? legacy.openai;
+  return undefined;
+}
+
 /**
  * Resolve LLM provider from vault config: uses `providers` fallback chain when `providers.primary` is set,
  * otherwise the legacy single `provider` field.
@@ -215,12 +225,17 @@ export function createProviderFromUserConfig(
     return new ClaudeCodeProvider();
   }
 
-  const model = opts?.model ?? userConfig.model;
+  // The configured model belongs to the configured provider; another provider uses its own default.
+  const configured = userConfig.providers?.primary ?? userConfig.provider ?? 'claude';
+  const switchesProvider =
+    !!opts?.providerOverride &&
+    normalizeProviderId(opts.providerOverride) !== normalizeProviderId(configured);
+  const model = opts?.model ?? (switchesProvider ? undefined : userConfig.model);
 
   if (opts?.providerOverride) {
     return createProvider(opts.providerOverride, {
       model,
-      apiKey: userConfig.api_key,
+      apiKey: configKeyForOverride(userConfig, opts.providerOverride),
       baseUrl: userConfig.providers?.keys?.ollama_url ?? process.env['OLLAMA_BASE_URL'],
     });
   }
@@ -238,7 +253,7 @@ export function createProviderFromUserConfig(
 
     return createProviderChain({
       primary,
-      fallback: fallbackIds.length > 0 ? fallbackIds : ['openai', 'ollama'],
+      fallback: fallbackIds,
       keys: {
         anthropic: block.keys?.anthropic ?? legacy.anthropic,
         openai: block.keys?.openai ?? legacy.openai,

@@ -71,6 +71,8 @@ function extractSlides(filePath: string): SlideContent[] {
 
   const slideEntries: Map<number, string> = new Map();
   const noteEntries: Map<number, string> = new Map();
+  // Slide number -> notes file number. The two are numbered independently.
+  const slideNoteRefs: Map<number, number | undefined> = new Map();
 
   for (const entry of entries) {
     const name = entry.entryName;
@@ -84,6 +86,12 @@ function extractSlides(filePath: string): SlideContent[] {
     if (noteMatch?.[1]) {
       noteEntries.set(parseInt(noteMatch[1], 10), entry.getData().toString('utf-8'));
     }
+
+    const relsMatch = name.match(/^ppt\/slides\/_rels\/slide(\d+)\.xml\.rels$/);
+    if (relsMatch?.[1]) {
+      const target = entry.getData().toString('utf-8').match(/Target="[^"]*notesSlides\/notesSlide(\d+)\.xml"/);
+      slideNoteRefs.set(parseInt(relsMatch[1], 10), target?.[1] ? parseInt(target[1], 10) : undefined);
+    }
   }
 
   const slideNumbers = [...slideEntries.keys()].sort((a, b) => a - b);
@@ -91,7 +99,8 @@ function extractSlides(filePath: string): SlideContent[] {
 
   for (const num of slideNumbers) {
     const slideXml = slideEntries.get(num) ?? '';
-    const noteXml = noteEntries.get(num) ?? '';
+    const noteNum = slideNoteRefs.has(num) ? slideNoteRefs.get(num) : num;
+    const noteXml = noteNum !== undefined ? noteEntries.get(noteNum) ?? '' : '';
 
     const title = extractSlideTitle(slideXml);
     const paragraphs = extractBodyParagraphs(slideXml, title);
@@ -117,7 +126,7 @@ function extractSlideTitle(xml: string): string {
     );
     let match: RegExpExecArray | null;
     while ((match = phPattern.exec(xml)) !== null) {
-      const texts = extractRawTextFromXml(match[0]);
+      const texts = parseParagraphs(match[0]).map((p) => p.text);
       if (texts.length > 0) return texts.join(' ');
     }
   }
@@ -198,28 +207,22 @@ function parseParagraphs(txBodyXml: string): Paragraph[] {
     // Check for bold
     const isBold = /<a:rPr[^>]*\bb="1"/.test(paraXml);
 
-    // Extract text runs
+    // Extract text runs, <a:fld> fields (e.g., slide numbers in body) and line
+    // breaks in order. A word can span runs, so keep each run's own spacing.
     const texts: string[] = [];
-    const runRegex = /<a:r>([\s\S]*?)<\/a:r>/g;
+    const runRegex = /<a:r>([\s\S]*?)<\/a:r>|<a:fld[^>]*>([\s\S]*?)<\/a:fld>|<a:br\b/g;
     let runMatch: RegExpExecArray | null;
     while ((runMatch = runRegex.exec(paraXml)) !== null) {
-      const tMatch = (runMatch[1] ?? '').match(/<a:t>([\s\S]*?)<\/a:t>/);
-      if (tMatch?.[1]?.trim()) {
-        texts.push(decodeXmlEntities(tMatch[1].trim()));
+      const runXml = runMatch[1] ?? runMatch[2];
+      if (runXml === undefined) {
+        texts.push(' '); // <a:br>
+        continue;
       }
+      const tMatch = runXml.match(/<a:t>([\s\S]*?)<\/a:t>/);
+      if (tMatch?.[1]) texts.push(decodeXmlEntities(tMatch[1]));
     }
 
-    // Also check for <a:fld> (field) text runs (e.g., slide numbers in body)
-    const fldRegex = /<a:fld[^>]*>([\s\S]*?)<\/a:fld>/g;
-    let fldMatch: RegExpExecArray | null;
-    while ((fldMatch = fldRegex.exec(paraXml)) !== null) {
-      const tMatch = (fldMatch[1] ?? '').match(/<a:t>([\s\S]*?)<\/a:t>/);
-      if (tMatch?.[1]?.trim()) {
-        texts.push(decodeXmlEntities(tMatch[1].trim()));
-      }
-    }
-
-    const text = texts.join(' ');
+    const text = texts.join('').trim();
     if (text.length > 0) {
       result.push({ text, level, bullet, isBold });
     }
@@ -281,17 +284,6 @@ function extractNotesText(noteXml: string): string[] {
       if (t.length < 2) return false;
       return true;
     });
-}
-
-function extractRawTextFromXml(xml: string): string[] {
-  const texts: string[] = [];
-  const textRegex = /<a:t>([\s\S]*?)<\/a:t>/g;
-  let match: RegExpExecArray | null;
-  while ((match = textRegex.exec(xml)) !== null) {
-    const text = match[1]?.trim();
-    if (text && text.length > 0) texts.push(decodeXmlEntities(text));
-  }
-  return texts;
 }
 
 function decodeXmlEntities(text: string): string {

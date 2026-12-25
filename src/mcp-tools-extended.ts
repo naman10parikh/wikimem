@@ -25,13 +25,15 @@ export async function handleObserve(
   args: Record<string, unknown>,
 ): Promise<unknown> {
   const pageArg = typeof args['page'] === 'string' ? args['page'].trim() : null;
-  const { runObserver } = await import('./core/observer.js');
+  const { runObserver, scorePage, buildIncomingLinksMap } = await import('./core/observer.js');
 
-  const report = await runObserver(config, { maxPagesToReview: pageArg ? 1 : undefined });
-
+  // One page is scored directly: a full run would save its report over the vault-wide one
   if (pageArg) {
+    const { listWikiPages } = await import('./core/vault.js');
+    const pagePaths = listWikiPages(config.wikiDir);
+    const incomingLinks = buildIncomingLinksMap(pagePaths);
     const target = pageArg.toLowerCase();
-    const match = report.scores.find(
+    const match = pagePaths.map((p) => scorePage(p, incomingLinks)).find(
       (s) => s.title.toLowerCase() === target
         || basename(s.page, '.md').toLowerCase() === target,
     );
@@ -50,6 +52,8 @@ export async function handleObserve(
       issues: match.issues,
     };
   }
+
+  const report = await runObserver(config);
 
   const weakPages = report.scores
     .filter((s) => s.score < s.maxScore * 0.5)
@@ -91,15 +95,10 @@ export async function handleImprove(
   const result = await improveWiki(config, provider, {
     threshold: 80,
     dryRun: !autoApply,
+    page: pageArg || undefined,
   });
 
-  let actions = result.actions;
-  if (pageArg) {
-    const target = pageArg.toLowerCase();
-    actions = actions.filter(
-      (a) => a.description.toLowerCase().includes(target),
-    );
-  }
+  const actions = result.actions;
 
   return {
     score: result.score,

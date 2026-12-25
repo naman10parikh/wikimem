@@ -236,8 +236,7 @@ function buildJql(options: JiraSyncOptions): string {
   if (filters.query) {
     parts.push(`text ~ "${filters.query.replace(/"/g, '\\"')}"`);
   }
-  parts.push('ORDER BY updated DESC');
-  return parts.join(' AND ');
+  return `${parts.join(' AND ')} ORDER BY updated DESC`;
 }
 
 /** Preview what Jira issues would be synced with the given filters */

@@ -12,7 +12,7 @@
  * Wire these into an Express app via `registerOAuthRoutes(app, vaultRoot)`.
  */
 
-import type { Express } from 'express';
+import type { Express, Request } from 'express';
 import { randomBytes } from 'node:crypto';
 
 import {
@@ -61,6 +61,24 @@ interface OAuthRouteOptions {
   vaultRoot: string;
   /** Port the web server is bound to — used for local URL fallbacks. */
   port: number;
+}
+
+/**
+ * True when a browser says the consent form was submitted by another site.
+ * Only our own consent page may approve a client; non-browser callers send
+ * neither header and are unaffected.
+ */
+function isCrossSiteSubmit(req: Request, issuer: string): boolean {
+  const site = req.get('sec-fetch-site');
+  if (site) return site !== 'same-origin' && site !== 'none';
+  const origin = req.get('origin');
+  if (!origin) return false;
+  try {
+    const originHost = new URL(origin).host;
+    return originHost !== req.get('host') && originHost !== new URL(issuer).host;
+  } catch {
+    return true; // opaque ("null") or malformed origin
+  }
 }
 
 export function registerOAuthRoutes(app: Express, opts: OAuthRouteOptions): void {
@@ -253,6 +271,10 @@ export function registerOAuthRoutes(app: Express, opts: OAuthRouteOptions): void
 
   app.post(OAUTH_AUTHORIZE_PATH, (req, res) => {
     applyCorsHeaders(res);
+    if (isCrossSiteSubmit(req, computeIssuer(req, port))) {
+      res.status(403).json({ error: 'access_denied', error_description: 'Consent must be submitted from the WikiMem consent page' });
+      return;
+    }
     const body = (req.body ?? {}) as Record<string, string | undefined>;
     const clientId = body['client_id'];
     const redirectUri = body['redirect_uri'];

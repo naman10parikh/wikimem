@@ -28,7 +28,7 @@ Run from a clone with `node dist/index.js <command>` after `pnpm build`, or stra
 | `ask <question>` / `query <question>` | Answer from the wiki with cited pages | yes |
 | `lint` | Find orphan pages, broken wikilinks and missing summaries | no |
 | `status [--json]` | Count pages, words, sources, links and orphans | no |
-| `observe [--json]` | Score every page and list weak pages, orphans and gaps; `--improve` rewrites weak pages under `--budget`. Every run saves a report and, in a git vault, commits all pending changes | no (yes with `--improve`). If `ANTHROPIC_API_KEY` is set, a plain run still makes up to 11 small LLM calls outside the budget |
+| `observe [--json]` | Score every page and list weak pages, orphans and gaps; `--improve` rewrites weak pages under `--budget`. Every run saves a report and, in a git vault, commits all pending changes | no (yes with `--improve`). If the provider set in the vault's `config.yaml` (default: Claude) can be used, a plain run still makes up to 11 small LLM calls outside the budget |
 | `improve` | Act on lint findings: link orphans from the index, add missing summaries, write missing pages with an LLM (`--dry-run` previews). It does not rewrite weak pages; `observe --improve` does | yes |
 | `watch`, `scrape`, `sandbox-run` | Auto-ingest `raw/`; pull RSS, GitHub and URLs; fetch untrusted pages inside an E2B sandbox | `sandbox-run` needs `E2B_API_KEY` |
 | `serve` | The web app on port 3141, plus the MCP endpoint `/mcp` with OAuth 2.1 | no |

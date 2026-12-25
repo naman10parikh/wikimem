@@ -1,8 +1,8 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { simpleGit, type SimpleGit, type StatusResult } from 'simple-git';
 import type { VaultConfig } from './vault.js';
-import { wikilinkTarget } from './vault.js';
+import { listWikiPages, wikilinkTarget } from './vault.js';
 
 export interface GitConfig {
   enabled: boolean;
@@ -157,6 +157,19 @@ export async function getGitLog(
   return entries.slice(0, limit);
 }
 
+// Git's own ID for a tree with no files
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+
+/** What a commit is compared with: its parent, or the empty tree for the first commit, which has no parent. */
+async function diffBase(git: SimpleGit, commitHash: string): Promise<string> {
+  try {
+    await git.raw(['rev-parse', '--verify', `${commitHash}~1`]);
+    return `${commitHash}~1`;
+  } catch {
+    return EMPTY_TREE;
+  }
+}
+
 export async function getGitDiff(
   vaultRoot: string,
   commitHash: string,
@@ -165,8 +178,9 @@ export async function getGitDiff(
 
   const git = getGit(vaultRoot);
 
-  const diff = await git.diff([`${commitHash}~1`, commitHash]);
-  const diffStat = await git.diffSummary([`${commitHash}~1`, commitHash]);
+  const base = await diffBase(git, commitHash);
+  const diff = await git.diff([base, commitHash]);
+  const diffStat = await git.diffSummary([base, commitHash]);
 
   return {
     diff,
@@ -447,7 +461,7 @@ export async function getParsedDiff(
   }
 
   const git = getGit(vaultRoot);
-  const raw = await git.diff([`${commitHash}~1`, commitHash]);
+  const raw = await git.diff([await diffBase(git, commitHash), commitHash]);
   const files = parseDiffOutput(raw);
 
   return {
@@ -587,6 +601,8 @@ export async function submitForReview(
   return { branch: currentBranch, baseBranch, pushed, pushMessage, diff };
 }
 
+let migrating = false;
+
 export async function migrateHistoryToGit(
   config: VaultConfig,
 ): Promise<{ migrated: number; skipped: number; message: string }> {
@@ -615,42 +631,56 @@ export async function migrateHistoryToGit(
     (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime(),
   );
 
-  for (const entry of sorted) {
-    const snapDir = join(snapshotsDir, entry.id);
-    if (!existsSync(snapDir)) {
-      skipped++;
-      continue;
+  const { cpSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs');
+  const wikiDir = config.wikiDir;
+  const clearPages = (): void => {
+    for (const page of listWikiPages(wikiDir)) rmSync(page, { force: true });
+  };
+
+  // A second run would take the snapshot now in wiki/ for today's pages
+  if (migrating) {
+    return { migrated: 0, skipped: 0, message: 'A migration is already running' };
+  }
+
+  // The loop rewrites wiki/ once per snapshot, so keep today's pages and put them back when it ends
+  const currentPages = listWikiPages(wikiDir).map((path) => ({ path, content: readFileSync(path) }));
+  migrating = true;
+
+  try {
+    for (const entry of sorted) {
+      const snapDir = join(snapshotsDir, entry.id);
+      // Snapshot paths are relative to wiki/ (see recordSnapshot); skip a snapshot that has lost a page
+      const snapPages = entry.filesChanged ?? [];
+      if (snapPages.length === 0 || snapPages.some((rel) => !existsSync(join(snapDir, rel)))) {
+        skipped++;
+        continue;
+      }
+
+      clearPages();
+      for (const rel of snapPages) {
+        const destPath = join(wikiDir, rel);
+        mkdirSync(join(destPath, '..'), { recursive: true });
+        cpSync(join(snapDir, rel), destPath);
+      }
+
+      await git.add('.');
+      const commitDate = new Date(entry.timestamp).toISOString();
+      const message = `wiki: ${entry.automation}: ${entry.summary}`;
+      await git.raw([
+        'commit', '--allow-empty',
+        '-m', message,
+        '--date', commitDate,
+      ]);
+
+      migrated++;
     }
-
-    const wikiSnapDir = join(snapDir, 'wiki');
-    if (!existsSync(wikiSnapDir)) {
-      skipped++;
-      continue;
+  } finally {
+    migrating = false;
+    clearPages();
+    for (const page of currentPages) {
+      mkdirSync(join(page.path, '..'), { recursive: true });
+      writeFileSync(page.path, page.content);
     }
-
-    const { cpSync, rmSync } = await import('node:fs');
-    const wikiDir = config.wikiDir;
-
-    const wikiFiles = readdirSync(wikiDir).filter(f => f.endsWith('.md'));
-    for (const f of wikiFiles) {
-      rmSync(join(wikiDir, f), { force: true });
-    }
-
-    const snapFiles = readdirSync(wikiSnapDir).filter(f => f.endsWith('.md'));
-    for (const f of snapFiles) {
-      cpSync(join(wikiSnapDir, f), join(wikiDir, f));
-    }
-
-    await git.add('.');
-    const commitDate = new Date(entry.timestamp).toISOString();
-    const message = `wiki: ${entry.automation}: ${entry.summary}`;
-    await git.raw([
-      'commit', '--allow-empty',
-      '-m', message,
-      '--date', commitDate,
-    ]);
-
-    migrated++;
   }
 
   return {

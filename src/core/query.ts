@@ -104,6 +104,15 @@ Reply with only the page titles, one per line. No explanation.`;
   return selectedPaths.slice(0, 8);
 }
 
+/** True when the page on disk is the filed answer to this exact question. */
+function isAnswerTo(filePath: string, question: string): boolean {
+  try {
+    return readWikiPage(filePath).title === question;
+  } catch {
+    return false; // unreadable: leave it alone
+  }
+}
+
 export async function queryWiki(
   question: string,
   config: VaultConfig,
@@ -169,8 +178,12 @@ Answer the question based on the wiki content above. Use [[wikilinks]] when refe
   let filedAs: string | undefined;
   if (options.fileBack) {
     const now = new Date().toISOString().split('T')[0] ?? '';
-    const slug = slugify(question.substring(0, 50));
-    const filePath = join(config.wikiDir, 'syntheses', `${slug}.md`);
+    const slug = slugify(question.substring(0, 50)) || 'query';
+    let filePath = join(config.wikiDir, 'syntheses', `${slug}.md`);
+    // A different question can share this slug; only the same question may replace its own answer
+    for (let n = 2; existsSync(filePath) && !isAnswerTo(filePath, question); n++) {
+      filePath = join(config.wikiDir, 'syntheses', `${slug}-${n}.md`);
+    }
 
     writeWikiPage(filePath, responseContent, {
       title: question,

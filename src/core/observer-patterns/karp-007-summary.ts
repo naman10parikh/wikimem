@@ -11,7 +11,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import matter from 'gray-matter';
 import { readWikiPage } from '../vault.js';
@@ -58,7 +58,6 @@ function loadCache(vaultRoot: string): CachedSummary | null {
 
 function saveCache(vaultRoot: string, cache: CachedSummary): void {
   const dir = join(vaultRoot, '.wikimem');
-  const { mkdirSync } = require('node:fs') as typeof import('node:fs');
   mkdirSync(dir, { recursive: true });
   writeFileSync(
     join(dir, 'wiki-summary-cache.json'),
@@ -186,6 +185,12 @@ ${changeLines || '_No recent changes._'}
 `;
 }
 
+/** True when INDEX.md is the same file as the catalog index.md (disks that ignore letter case). */
+function isCatalogPage(wikiDir: string): boolean {
+  const names = readdirSync(wikiDir);
+  return names.includes('index.md') && !names.includes('INDEX.md') && existsSync(join(wikiDir, 'INDEX.md'));
+}
+
 export interface Karp007Options {
   dryRun?: boolean;
   providerFactory?: () => Promise<LLMProvider | null>;
@@ -254,7 +259,11 @@ export async function runKarp007(
   };
 
   if (!options.dryRun) {
-    writeFileSync(result.indexPath, renderIndex(result, categoryCounts), 'utf-8');
+    if (isCatalogPage(wikiDir)) {
+      process.stderr.write(`[KARP-007] INDEX.md not written: on this disk it is the same file as index.md\n`);
+    } else {
+      writeFileSync(result.indexPath, renderIndex(result, categoryCounts), 'utf-8');
+    }
   }
 
   return result;
