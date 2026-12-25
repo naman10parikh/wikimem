@@ -43,6 +43,13 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
+/** True for the folder itself and all under it. A bare prefix check would also let wiki-private pass for wiki */
+function isInside(folder: string, target: string): boolean {
+  const base = resolve(folder);
+  const path = resolve(target);
+  return path === base || path.startsWith(base + sep);
+}
+
 // In-memory cache for /api/graph — invalidated when wiki dir mtime changes
 let graphCache: { data: GraphData; mtime: number } | null = null;
 
@@ -238,7 +245,7 @@ export function createServer(vaultRoot: string, port: number): void {
         return;
       }
       const dest = join(config.wikiDir, `${slug}.md`);
-      if (!resolve(dest).startsWith(resolve(config.wikiDir))) {
+      if (!isInside(config.wikiDir, dest)) {
         res.status(403).json({ error: 'Path traversal denied' });
         return;
       }
@@ -301,7 +308,7 @@ export function createServer(vaultRoot: string, port: number): void {
         return;
       }
       const resolved = resolve(pagePath);
-      if (!resolved.startsWith(resolve(config.wikiDir))) {
+      if (!isInside(config.wikiDir, resolved)) {
         res.status(403).json({ error: 'Access denied: path outside wiki directory' });
         return;
       }
@@ -330,7 +337,7 @@ export function createServer(vaultRoot: string, port: number): void {
         return;
       }
       const resolved = resolve(pagePath);
-      if (!resolved.startsWith(resolve(config.wikiDir))) {
+      if (!isInside(config.wikiDir, resolved)) {
         res.status(403).json({ error: 'Access denied: path outside wiki directory' });
         return;
       }
@@ -576,7 +583,7 @@ export function createServer(vaultRoot: string, port: number): void {
       const newSlug = slugify(newTitle);
       if (!newSlug) { res.status(400).json({ error: 'Invalid title — produces empty slug' }); return; }
       const newPath = join(match.substring(0, match.lastIndexOf('/')), newSlug + '.md');
-      if (!resolve(newPath).startsWith(resolve(config.wikiDir))) { res.status(403).json({ error: 'Path traversal denied' }); return; }
+      if (!isInside(config.wikiDir, newPath)) { res.status(403).json({ error: 'Path traversal denied' }); return; }
 
       if (newPath !== match && existsSync(newPath)) { res.status(409).json({ error: 'A page with that name already exists' }); return; }
 
@@ -689,7 +696,7 @@ export function createServer(vaultRoot: string, port: number): void {
       const decoded = decodeURIComponent(filename);
       const fullPath = join(config.rawDir, decoded);
       const resolved = resolve(fullPath);
-      if (!resolved.startsWith(resolve(config.rawDir))) {
+      if (!isInside(config.rawDir, resolved)) {
         res.status(403).json({ error: 'Access denied' });
         return;
       }
@@ -700,6 +707,7 @@ export function createServer(vaultRoot: string, port: number): void {
       const ext = extname(resolved).toLowerCase();
       const imageExts = ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.svg'];
       if (imageExts.includes(ext)) {
+        if (ext === '.svg') res.setHeader('Content-Security-Policy', 'sandbox');
         res.sendFile(resolved);
         return;
       }
@@ -1733,7 +1741,7 @@ export function createServer(vaultRoot: string, port: number): void {
       const decoded = decodeURIComponent(filePath);
       const fullPath = join(config.rawDir, decoded);
       const resolved = resolve(fullPath);
-      if (!resolved.startsWith(resolve(config.rawDir))) {
+      if (!isInside(config.rawDir, resolved)) {
         res.status(403).json({ error: 'Access denied' });
         return;
       }
@@ -1760,6 +1768,8 @@ export function createServer(vaultRoot: string, port: number): void {
       const mime = mimeTypes[ext] ?? 'application/octet-stream';
       res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Content-Type', mime);
+      // An SVG opened on its own may hold a script: without this it would run with the app's own rights
+      if (ext === '.svg') res.setHeader('Content-Security-Policy', 'sandbox');
       res.sendFile(resolved);
     } catch (err) {
       res.status(500).json({ error: 'Failed to serve file' });
@@ -1777,7 +1787,7 @@ export function createServer(vaultRoot: string, port: number): void {
       }
       const dateDir = join(config.rawDir, dateParam);
       const resolvedDate = resolve(dateDir);
-      if (!resolvedDate.startsWith(resolve(config.rawDir))) {
+      if (!isInside(config.rawDir, resolvedDate)) {
         res.status(403).json({ error: 'Access denied' });
         return;
       }
@@ -1875,7 +1885,7 @@ export function createServer(vaultRoot: string, port: number): void {
       const decoded = decodeURIComponent(filePath);
       const fullPath = join(config.rawDir, decoded);
       const resolved = resolve(fullPath);
-      if (!resolved.startsWith(resolve(config.rawDir))) {
+      if (!isInside(config.rawDir, resolved)) {
         res.status(403).json({ error: 'Access denied' }); return;
       }
       if (!existsSync(resolved)) {
@@ -1904,7 +1914,7 @@ export function createServer(vaultRoot: string, port: number): void {
       const decoded = decodeURIComponent(filePath);
       const fullPath = join(config.rawDir, decoded);
       const resolved = resolve(fullPath);
-      if (!resolved.startsWith(resolve(config.rawDir))) {
+      if (!isInside(config.rawDir, resolved)) {
         res.status(403).json({ error: 'Access denied' }); return;
       }
       if (!existsSync(resolved)) {
@@ -1972,7 +1982,7 @@ export function createServer(vaultRoot: string, port: number): void {
       const decoded = decodeURIComponent(filePath);
       const fullPath = join(config.rawDir, decoded);
       const resolved = resolve(fullPath);
-      if (!resolved.startsWith(resolve(config.rawDir))) {
+      if (!isInside(config.rawDir, resolved)) {
         res.status(403).json({ error: 'Access denied' });
         return;
       }
@@ -2043,7 +2053,7 @@ export function createServer(vaultRoot: string, port: number): void {
       if (!oldPath || !newPath) { res.status(400).json({ error: 'Missing oldPath or newPath' }); return; }
       const resolvedOld = resolve(config.rawDir, oldPath);
       const resolvedNew = resolve(config.rawDir, newPath);
-      if (!resolvedOld.startsWith(resolve(config.rawDir)) || !resolvedNew.startsWith(resolve(config.rawDir))) {
+      if (!isInside(config.rawDir, resolvedOld) || !isInside(config.rawDir, resolvedNew)) {
         res.status(403).json({ error: 'Access denied: path outside raw directory' }); return;
       }
       if (!existsSync(resolvedOld)) { res.status(404).json({ error: 'File not found' }); return; }
@@ -2072,7 +2082,7 @@ export function createServer(vaultRoot: string, port: number): void {
       const filePath = req.query['path'] as string | undefined;
       if (!filePath) { res.status(400).json({ error: 'Missing path query param' }); return; }
       const resolved = resolve(config.rawDir, filePath);
-      if (!resolved.startsWith(resolve(config.rawDir))) {
+      if (!isInside(config.rawDir, resolved)) {
         res.status(403).json({ error: 'Access denied: path outside raw directory' }); return;
       }
       if (!existsSync(resolved)) { res.status(404).json({ error: 'File not found' }); return; }
@@ -2097,7 +2107,7 @@ export function createServer(vaultRoot: string, port: number): void {
       if (!filePath || !targetDir) { res.status(400).json({ error: 'Missing path or targetDir' }); return; }
       const resolvedSrc = resolve(config.rawDir, filePath);
       const resolvedDest = resolve(config.rawDir, targetDir, basename(filePath));
-      if (!resolvedSrc.startsWith(resolve(config.rawDir)) || !resolvedDest.startsWith(resolve(config.rawDir))) {
+      if (!isInside(config.rawDir, resolvedSrc) || !isInside(config.rawDir, resolvedDest)) {
         res.status(403).json({ error: 'Access denied: path outside raw directory' }); return;
       }
       if (!existsSync(resolvedSrc)) { res.status(404).json({ error: 'Source file not found' }); return; }
@@ -2137,7 +2147,7 @@ export function createServer(vaultRoot: string, port: number): void {
       if (!match) { res.status(404).json({ error: 'Page not found' }); return; }
 
       const destDir = resolve(config.wikiDir, targetCategory);
-      if (!destDir.startsWith(resolve(config.wikiDir))) {
+      if (!isInside(config.wikiDir, destDir)) {
         res.status(403).json({ error: 'Access denied: category outside wiki directory' }); return;
       }
       mkdirSync(destDir, { recursive: true });
@@ -2175,9 +2185,7 @@ export function createServer(vaultRoot: string, port: number): void {
       const { path: folderPath } = req.body as { path?: string };
       if (!folderPath) { res.status(400).json({ error: 'Missing path' }); return; }
       const resolved = resolve(config.root, folderPath);
-      const wikiBase = resolve(config.wikiDir);
-      const rawBase = resolve(config.rawDir);
-      if (!resolved.startsWith(wikiBase) && !resolved.startsWith(rawBase)) {
+      if (!isInside(config.wikiDir, resolved) && !isInside(config.rawDir, resolved)) {
         res.status(403).json({ error: 'Access denied: folder must be inside wiki/ or raw/' }); return;
       }
       mkdirSync(resolved, { recursive: true });
