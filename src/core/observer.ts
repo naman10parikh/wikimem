@@ -17,6 +17,7 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import matter from 'gray-matter';
 import cron from 'node-cron';
 import { listWikiPages, readWikiPage, wikilinkTarget } from './vault.js';
 import type { VaultConfig } from './vault.js';
@@ -717,6 +718,7 @@ async function detectSemanticContradictions(
   pagePaths: string[],
   configPath: string,
   maxPairs = 10,
+  model?: string,
 ): Promise<SemanticContradiction[]> {
   const results: SemanticContradiction[] = [];
   if (pagePaths.length < 2) return results;
@@ -765,7 +767,7 @@ async function detectSemanticContradictions(
     const { loadConfig } = await import('./config.js');
     const { createProviderFromUserConfig } = await import('../providers/index.js');
     const userConfig = loadConfig(configPath);
-    const provider = createProviderFromUserConfig(userConfig);
+    const provider = createProviderFromUserConfig(userConfig, { model });
 
     for (const [a, b] of pairs) {
       try {
@@ -932,6 +934,7 @@ async function findSerendipitousConnections(
   pagePaths: string[],
   configPath: string,
   maxAttempts = 3,
+  model?: string,
 ): Promise<SerendipitousConnection[]> {
   const results: SerendipitousConnection[] = [];
   if (pagePaths.length < 4) return results;
@@ -976,7 +979,7 @@ async function findSerendipitousConnections(
     const { loadConfig } = await import('./config.js');
     const { createProviderFromUserConfig } = await import('../providers/index.js');
     const userConfig = loadConfig(configPath);
-    const provider = createProviderFromUserConfig(userConfig);
+    const provider = createProviderFromUserConfig(userConfig, { model });
 
     for (const [pathA, pathB] of pairs) {
       try {
@@ -1330,18 +1333,20 @@ async function improveWeakPages(
 
   // Use experiment log to inform page selection
   const experimentLog = loadExperimentLog(config.root);
-  const recentFailedPages = new Set(
-    experimentLog.entries
-      .filter(e => e.result === 'failure' && e.action === 'improve-page')
-      .slice(-20)
-      .map(e => e.target),
-  );
+  const recentFailures = experimentLog.entries
+    .filter(e => e.result === 'failure' && e.action === 'improve-page')
+    .slice(-20);
+  // An error (network, key, rate limit) says nothing about the page: try it again, after the others
+  const isError = (e: ExperimentEntry): boolean => e.details.startsWith('Error:');
+  const recentErrorPages = new Set(recentFailures.filter(isError).map(e => e.target));
+  const recentFailedPages = new Set(recentFailures.filter(e => !isError(e)).map(e => e.target));
 
   const weakPages = scores
     .filter((s) => s.score < s.maxScore * 0.5 && s.issues.length > 0)
-    // Deprioritize pages that recently failed improvement
+    // Skip pages whose recent rewrite was unusable
     .filter((s) => !recentFailedPages.has(s.page))
-    .sort((a, b) => a.score - b.score)
+    .sort((a, b) =>
+      Number(recentErrorPages.has(a.page)) - Number(recentErrorPages.has(b.page)) || a.score - b.score)
     .slice(0, effectiveMax);
 
   if (weakPages.length === 0) return results;
@@ -1369,7 +1374,7 @@ Return the improved complete page content.`;
       let improved: string;
 
       const { createProviderFromUserConfig } = await import('../providers/index.js');
-      const provider = createProviderFromUserConfig(userConfig);
+      const provider = createProviderFromUserConfig(userConfig, { model: options.model });
       const response = await provider.chat([
         { role: 'user', content: prompt },
       ], { systemPrompt: IMPROVE_SYSTEM_PROMPT, maxTokens: IMPROVE_MAX_TOKENS });
@@ -1389,8 +1394,15 @@ Return the improved complete page content.`;
 
       // Improving only adds, so a cut-off or shorter reply has lost part of the page: keep the original
       const cutOff = response.tokensUsed.output >= IMPROVE_MAX_TOKENS;
-      if (improved && !cutOff && improved.trim().length >= fullContent.trim().length) {
-        writeFileSync(weak.page, improved.trim(), 'utf-8');
+      // Models often wrap the whole page in a ```markdown fence, which would hide its frontmatter
+      const fenced = fullContent.trim().startsWith('```')
+        ? null
+        : improved.trim().match(/^(`{3,})(?:markdown|md)?[ \t]*\r?\n([\s\S]*)\n\1$/i);
+      const newPage = (fenced?.[2] ?? improved).trim();
+      const newFrontmatter = matter(newPage).data;
+      const lostFrontmatter = Object.keys(matter(fullContent).data).some((key) => !(key in newFrontmatter));
+      if (newPage && !cutOff && !lostFrontmatter && newPage.length >= fullContent.trim().length) {
+        writeFileSync(weak.page, newPage, 'utf-8');
         // Re-score to get newScore
         const reScored = scorePage(weak.page, incomingLinks);
         const success = reScored.score > weak.score;
@@ -1421,7 +1433,7 @@ Return the improved complete page content.`;
           page: weak.page,
           title: weak.title,
           originalScore: weak.score,
-          action: 'LLM response too short — skipped',
+          action: lostFrontmatter ? 'LLM response dropped frontmatter, skipped' : 'LLM response too short — skipped',
           improved: false,
         });
 
@@ -1431,7 +1443,7 @@ Return the improved complete page content.`;
           hypothesis: `LLM would produce usable improvement for score ${weak.score} page`,
           result: 'failure',
           scoreBefore: weak.score,
-          details: 'LLM response was too short to be useful',
+          details: lostFrontmatter ? 'LLM response dropped frontmatter fields' : 'LLM response was too short to be useful',
         });
       }
     } catch (err) {
@@ -1498,8 +1510,30 @@ export function getObserverReportsDir(vaultRoot: string): string {
   return join(vaultRoot, '.wikimem', 'observer-reports');
 }
 
+/**
+ * The saved observer_model, unless its name belongs to another provider than the vault's. The web Settings page
+ * saves a model on every save, a Claude one by default, and a Claude name sent to OpenAI can only fail.
+ */
+async function savedObserverModel(configPath: string): Promise<string | undefined> {
+  try {
+    const { loadConfig } = await import('./config.js');
+    const userConfig = loadConfig(configPath);
+    const model = userConfig.observer_model;
+    if (!model || model.startsWith('gemini-')) return undefined; // Settings lists Gemini, but no provider here runs it
+    const { normalizeProviderId } = await import('../providers/index.js');
+    const madeFor = model.startsWith('claude') ? 'claude' : /^(gpt-|chatgpt-|ft:|o\d)/.test(model) ? 'openai' : 'ollama';
+    const configured = userConfig.providers?.primary ?? userConfig.provider ?? 'claude';
+    // The Settings list names local models "ollama/<model>"; Ollama itself knows them without the prefix
+    return normalizeProviderId(configured) === madeFor ? model.replace(/^ollama\//, '') : undefined;
+  } catch {
+    return undefined; // an unreadable config.yaml does not stop the scan
+  }
+}
+
 export async function runObserver(config: VaultConfig, options?: ObserverOptions): Promise<ObserverReport> {
   const startMs = Date.now();
+  // Model: the caller's > config observer_model field > the vault's main model
+  options = { ...options, model: options?.model || (await savedObserverModel(config.configPath)) };
   const allPaths = listWikiPages(config.wikiDir);
   const incomingLinks = buildIncomingLinksMap(allPaths);
 
@@ -1532,7 +1566,7 @@ export async function runObserver(config: VaultConfig, options?: ObserverOptions
   const vaultPatterns = detectVaultPatterns(allPaths, existingTitlesSet);
 
   // 2. Semantic contradiction detection (LLM, budget-gated — max 8 pairs)
-  const semanticContradictions = await detectSemanticContradictions(reviewPaths, config.configPath, 8);
+  const semanticContradictions = await detectSemanticContradictions(reviewPaths, config.configPath, 8, options?.model);
 
   // 3. Knowledge-gap suggestions: top 5 most-referenced missing wikilinks
   const missingPageSuggestions = suggestMissingPages(allPaths, gaps);
@@ -1541,7 +1575,7 @@ export async function runObserver(config: VaultConfig, options?: ObserverOptions
   const stalePages = scanTemporalStaleness(allPaths, incomingLinks, 30);
 
   // 5. Serendipitous connections: random cross-category pairs via LLM (max 3)
-  const serendipitousConnections = await findSerendipitousConnections(allPaths, config.configPath, 3);
+  const serendipitousConnections = await findSerendipitousConnections(allPaths, config.configPath, 3, options?.model);
 
   const avgScore =
     scores.length > 0

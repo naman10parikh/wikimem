@@ -1,4 +1,5 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { VaultConfig } from './vault.js';
 import type { UserConfig, SourceConfig } from './config.js';
@@ -91,13 +92,13 @@ async function scrapeRss(source: SourceConfig, destDir: string): Promise<number>
     const text = await response.text();
 
     // Parse RSS/Atom items — supports <item> (RSS 2.0) and <entry> (Atom)
-    const items = text.match(/<item>[\s\S]*?<\/item>/g)
-      ?? text.match(/<entry>[\s\S]*?<\/entry>/g)
+    const items = text.match(/<item[\s>][\s\S]*?<\/item>/g)
+      ?? text.match(/<entry[\s>][\s\S]*?<\/entry>/g)
       ?? [];
     let count = 0;
 
     for (const item of items.slice(0, 10)) {
-      const rawTitle = item.match(/<title>([\s\S]*?)<\/title>/)?.[1] ?? 'Untitled';
+      const rawTitle = item.match(/<title[^>]*>([\s\S]*?)<\/title>/)?.[1] ?? 'Untitled';
       const title = stripCdata(rawTitle).trim();
       // RSS uses <link>url</link>, Atom uses <link href="url"/>
       const link = item.match(/<link>\s*([\s\S]*?)\s*<\/link>/)?.[1]
@@ -107,6 +108,7 @@ async function scrapeRss(source: SourceConfig, destDir: string): Promise<number>
       const rawBody = item.match(/<content:encoded>([\s\S]*?)<\/content:encoded>/)?.[1]
         ?? item.match(/<content[^>]*>([\s\S]*?)<\/content>/)?.[1]
         ?? item.match(/<description>([\s\S]*?)<\/description>/)?.[1]
+        ?? item.match(/<summary[^>]*>([\s\S]*?)<\/summary>/)?.[1]
         ?? '';
       const body = stripHtml(stripCdata(rawBody));
       const pubDate = item.match(/<pubDate>([\s\S]*?)<\/pubDate>/)?.[1]
@@ -118,8 +120,7 @@ async function scrapeRss(source: SourceConfig, destDir: string): Promise<number>
       header.push('');
 
       const content = header.join('\n') + body;
-      const fileName = `${slugify(title.substring(0, 60))}.md`;
-      writeFileSync(join(destDir, fileName), content, 'utf-8');
+      writeFileSync(rawFilePath(destDir, title, link, body), content, 'utf-8');
       count++;
     }
 
@@ -167,12 +168,25 @@ async function scrapeUrl(source: SourceConfig, destDir: string): Promise<number>
     const response = await fetch(source.url);
     if (!response.ok) return 0;
     const text = await response.text();
-    const fileName = `${slugify(source.name)}.md`;
-    writeFileSync(join(destDir, fileName), `# ${source.name}\n\nSource: ${source.url}\n\n${stripHtml(text).substring(0, 10000)}`, 'utf-8');
+    writeFileSync(rawFilePath(destDir, source.name, source.url), `# ${source.name}\n\nSource: ${source.url}\n\n${stripHtml(text).substring(0, 10000)}`, 'utf-8');
     return 1;
   } catch {
     return 0;
   }
+}
+
+/** Where a scraped item goes: a file named after its title, or with a hash added when the title has no slug or another item holds that name */
+export function rawFilePath(destDir: string, title: string, link: string, text = ''): string {
+  const slug = slugify(title.substring(0, 60));
+  const holdsItem = (path: string): boolean => {
+    const saved = readFileSync(path, 'utf-8');
+    return saved.startsWith(`# ${title}\n`)
+      && saved.includes(link ? `\nSource: ${link}\n` : text.substring(0, 500));
+  };
+  const plain = join(destDir, `${slug}.md`);
+  if (slug && (!existsSync(plain) || holdsItem(plain))) return plain;
+  const hash = createHash('sha256').update(link || `${title}\n${text}`).digest('hex').slice(0, 12);
+  return join(destDir, `${slug || 'untitled'}-${hash}.md`);
 }
 
 function stripCdata(text: string): string {

@@ -47,11 +47,20 @@ async function extractWithMammoth(filePath: string): Promise<string> {
     .replace(/<h1>(.*?)<\/h1>/gi, '# $1\n')
     .replace(/<h2>(.*?)<\/h2>/gi, '## $1\n')
     .replace(/<h3>(.*?)<\/h3>/gi, '### $1\n')
+    .replace(/<h4>(.*?)<\/h4>/gi, '#### $1\n')
+    .replace(/<h5>(.*?)<\/h5>/gi, '##### $1\n')
+    .replace(/<h6>(.*?)<\/h6>/gi, '###### $1\n')
     .replace(/<p>(.*?)<\/p>/gi, '$1\n\n')
     .replace(/<strong>(.*?)<\/strong>/gi, '**$1**')
     .replace(/<em>(.*?)<\/em>/gi, '*$1*')
-    .replace(/<li>(.*?)<\/li>/gi, '- $1\n')
+    .replace(/<(?:ul|ol)>/gi, '\n') // a nested list starts inside its parent item
+    .replace(/<li>/gi, '- ')
+    .replace(/<\/li>/gi, '\n')
+    .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<[^>]+>/g, '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
@@ -90,6 +99,11 @@ function extractFromRawXml(filePath: string): string {
   if (textParts.length > 0) {
     return textParts.join(' ').replace(/\s+/g, ' ').trim();
   }
+
+  // Compressed or encrypted bytes hold no text, but their printable part would pass the check below
+  const isZip = content.startsWith('PK\x03\x04');
+  const isEncrypted = content.includes(Buffer.from('EncryptedPackage', 'utf16le').toString('latin1'));
+  if (isZip || isEncrypted) return '';
 
   // Broader fallback: extract any readable text between XML tags
   const anyText = content

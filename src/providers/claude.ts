@@ -58,13 +58,14 @@ export class ClaudeProvider implements LLMProvider {
       };
     } catch (error: unknown) {
       if (error instanceof Error) {
-        if (error.message.includes('401') || error.message.includes('authentication')) {
+        // The SDK puts the HTTP status first; the rest can hold any digits, such as token counts
+        if (error.message.startsWith('401 ') || error.message.includes('authentication')) {
           throw new Error(
             'Anthropic API key is invalid or expired.\n' +
             'Check your key at: https://console.anthropic.com/settings/keys',
           );
         }
-        if (error.message.includes('429')) {
+        if (error.message.startsWith('429 ')) {
           throw new Error(
             'Anthropic rate limit exceeded. Wait a moment and try again.\n' +
             'Check your usage at: https://console.anthropic.com',

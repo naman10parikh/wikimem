@@ -1,5 +1,5 @@
 /** Slack Sync — fetches channels, messages, users and writes raw markdown for ingest. */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { SyncFilters, SyncPreviewResult, PreviewItem } from './sync-filters.js';
 import { estimateTokens, formatCostEstimate } from './sync-filters.js';
@@ -136,6 +136,21 @@ function frontmatter(fields: Record<string, string>): string {
   }
   lines.push('---', '');
   return lines.join('\n');
+}
+
+function messageTime(block: string): string {
+  return block.match(/^\*\*.*\*\* _([^_]+)_/)?.[1] ?? '';
+}
+
+/** Add back the messages an earlier sync today saved in this file and this fetch did not return */
+function withSavedMessages(path: string, blocks: string[]): string[] {
+  if (!existsSync(path)) return blocks;
+  const fetched = new Set(blocks.map(messageTime));
+  const saved = readFileSync(path, 'utf-8')
+    .split(/\n(?=\*\*.*\*\* _\d{4}-\d{2}-\d{2}T[\d:.]+Z_)/)
+    .slice(1)
+    .filter((block) => !fetched.has(messageTime(block)));
+  return [...saved, ...blocks].sort((a, b) => messageTime(a).localeCompare(messageTime(b)));
 }
 
 /** Preview what Slack data would be synced with the given filters */
@@ -278,6 +293,7 @@ export async function syncSlack(
 
     // Messages come newest-first from Slack, reverse for chronological
     const sorted = [...messages].reverse();
+    const blocks: string[] = [];
     for (const msg of sorted) {
       if (!msg.text || msg.subtype === 'channel_join') continue;
 
@@ -286,12 +302,13 @@ export async function syncSlack(
       const resolved = resolveUserMentions(msg.text, userMap);
       const threadTag = msg.reply_count ? ` (${msg.reply_count} replies)` : '';
 
-      lines.push(`**${author}** _${time}_${threadTag}`);
-      lines.push(`> ${resolved.replace(/\n/g, '\n> ')}`, '');
+      blocks.push(`**${author}** _${time}_${threadTag}\n> ${resolved.replace(/\n/g, '\n> ')}\n`);
     }
 
-    const filename = `slack-${ch.name.replace(/[^a-z0-9-_]/gi, '-')}.md`;
-    writeFileSync(join(outDir, filename), lines.join('\n'));
+    const filename = `slack-${ch.name.replace(/[^\p{L}\p{M}\p{N}_-]/gu, '-')}.md`;
+    const outPath = join(outDir, filename);
+    lines.push(...withSavedMessages(outPath, blocks));
+    writeFileSync(outPath, lines.join('\n'));
     filesWritten++;
   }
 

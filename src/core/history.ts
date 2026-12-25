@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync, cpSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, cpSync, renameSync, rmSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import type { VaultConfig } from './vault.js';
 import { listWikiPages } from './vault.js';
@@ -99,9 +99,20 @@ export function recordSnapshot(
     details,
   };
 
+  // A damaged log reads as empty: keep it under another name, never write over it
+  const logPath = historyLogPath(config);
+  try {
+    JSON.parse(readFileSync(logPath, 'utf-8'));
+  } catch {
+    renameSync(logPath, `${logPath}.damaged-${id}`);
+  }
+
   const log = readHistoryLog(config);
   log.entries.push(entry);
-  writeFileSync(historyLogPath(config), JSON.stringify(log, null, 2), 'utf-8');
+  // Write a new file and swap it in, so a stopped write cannot cut the log short
+  const tmpPath = `${logPath}.${id}.tmp`;
+  writeFileSync(tmpPath, JSON.stringify(log, null, 2), 'utf-8');
+  renameSync(tmpPath, logPath);
 
   return entry;
 }

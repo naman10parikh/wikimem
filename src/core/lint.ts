@@ -1,7 +1,7 @@
 import type { LLMProvider } from '../providers/types.js';
 import type { VaultConfig } from './vault.js';
 import { listWikiPages, readWikiPage, wikilinkTarget } from './vault.js';
-import { basename } from 'node:path';
+import { basename, join, sep } from 'node:path';
 import { flagContradictions } from './observer.js';
 
 export interface LintIssue {
@@ -32,6 +32,7 @@ export async function lintWiki(
 ): Promise<LintResult> {
   const issues: LintIssue[] = [];
   const pages = listWikiPages(config.wikiDir);
+  const templatesDir = join(config.wikiDir, '_templates') + sep;
 
   if (pages.length === 0) {
     return { score: 0, issues: [{ category: 'empty', severity: 'error', message: 'Wiki has no pages. Run `wikimem ingest` to add content.' }] };
@@ -44,9 +45,16 @@ export async function lintWiki(
 
   for (const pagePath of pages) {
     try {
-      const page = readWikiPage(pagePath);
-      allTitles.add(linkKey(page.title));
+      // Before the read: a link to this file is not broken, even when the page cannot be read
       allTitles.add(linkKey(basename(pagePath, '.md')));
+      const page = readWikiPage(pagePath);
+      // gray-matter throws on broken YAML once, then returns the unparsed file from its cache: still unreadable
+      if (/^---\r?\n/.test(page.content) && Object.keys(page.frontmatter).length === 0) {
+        throw new Error('Frontmatter could not be parsed');
+      }
+      allTitles.add(linkKey(page.title));
+      // `wikimem init` puts blank page starters in wiki/_templates: a link to one resolves, but they are not checked
+      if (pagePath.startsWith(templatesDir)) continue;
       for (const link of page.wikilinks) {
         allLinkedTo.add(linkKey(link));
       }

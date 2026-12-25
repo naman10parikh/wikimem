@@ -96,8 +96,9 @@ export async function autoCommit(
 ): Promise<GitCommitResult | null> {
   if (!(await isGitRepo(vaultRoot))) return null;
 
+  // The vault may be a folder in a larger repository: '.' keeps the user's other work out of this commit
   const git = getGit(vaultRoot);
-  const status = await git.status();
+  const status = await git.status(['.']);
 
   if (status.files.length === 0) return null;
 
@@ -112,7 +113,7 @@ export async function autoCommit(
   const body = details ? `\n\n${details}` : '';
   const fullMessage = message + body;
 
-  const result = await git.commit(fullMessage);
+  const result = await git.commit(fullMessage, ['.']);
   const branch = (await git.branch()).current;
 
   return {
@@ -162,6 +163,8 @@ const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
 /** What a commit is compared with: its parent, or the empty tree for the first commit, which has no parent. */
 async function diffBase(git: SimpleGit, commitHash: string): Promise<string> {
+  // Git reads a leading dash as an option, and --output=<file> would overwrite that file
+  if (commitHash.startsWith('-')) throw new Error(`Invalid commit: ${commitHash}`);
   try {
     await git.raw(['rev-parse', '--verify', `${commitHash}~1`]);
     return `${commitHash}~1`;
@@ -243,7 +246,10 @@ export async function switchBranch(
   const git = getGit(vaultRoot);
 
   try {
-    await git.checkout(branchName);
+    // Git reads a leading dash as an option, and -f would discard every uncommitted edit
+    if (branchName.startsWith('-')) throw new Error(`Invalid branch name: ${branchName}`);
+    // Without the --, git takes a name that is no branch as a path and discards the edits in it
+    await git.checkout([branchName, '--']);
     return { switched: true, message: `Switched to branch: ${branchName}` };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -332,17 +338,9 @@ export async function getTreeAtCommit(
 
   const git = getGit(vaultRoot);
   try {
-    // Resolve relative path from git root to vault
-    const gitRootRaw = await git.raw(['rev-parse', '--show-toplevel']);
-    const gitRoot = gitRootRaw.trim();
-    const { resolve, relative } = await import('node:path');
-    const relPath = relative(resolve(gitRoot), resolve(vaultRoot));
-    const filterPath = path ? (relPath ? `${relPath}/${path}` : path) : (relPath || '.');
-    const result = await git.raw(['ls-tree', '-r', '--name-only', commitHash, '--', filterPath]);
-    // Strip the vault prefix from returned paths so they're relative to vault
-    return result.split('\n').filter(Boolean).map(f =>
-      relPath && f.startsWith(relPath + '/') ? f.slice(relPath.length + 1) : f
-    );
+    // Git runs in the vault, and ls-tree takes and returns paths relative to the folder it runs in
+    const result = await git.raw(['ls-tree', '-r', '--name-only', commitHash, ...(path ? ['--', path] : [])]);
+    return result.split('\n').filter(Boolean);
   } catch {
     return [];
   }
@@ -526,7 +524,11 @@ export async function getDiffSummary(
   }
 
   try {
-    const diff = await git.diffSummary([`${base}...${current}`]);
+    const range = `${base}...${current}`;
+    const diff = await git.diffSummary([range]);
+    // Line counts cannot tell a new page from one that only gained lines, so ask git which is which
+    const added = new Set((await git.raw(['diff', '--name-only', '--diff-filter=A', range])).split('\n'));
+    const deleted = new Set((await git.raw(['diff', '--name-only', '--diff-filter=D', range])).split('\n'));
     const filesAdded: string[] = [];
     const filesModified: string[] = [];
     const filesDeleted: string[] = [];
@@ -539,9 +541,9 @@ export async function getDiffSummary(
 
       if (f.file.includes('=>')) {
         filesModified.push(f.file);
-      } else if ('insertions' in f && f.insertions > 0 && ('deletions' in f ? f.deletions : 0) === 0) {
+      } else if (added.has(f.file)) {
         filesAdded.push(f.file);
-      } else if ('deletions' in f && f.deletions > 0 && ('insertions' in f ? f.insertions : 0) === 0) {
+      } else if (deleted.has(f.file)) {
         filesDeleted.push(f.file);
       } else {
         filesModified.push(f.file);
@@ -647,7 +649,15 @@ export async function migrateHistoryToGit(
   migrating = true;
 
   try {
+    // Each migrated commit names its snapshot, so a second run, or a retry after a failure, skips it
+    const committedLines = new Set((await git.raw(['log', '--all', '--format=%B'])).split('\n'));
+
     for (const entry of sorted) {
+      if (committedLines.has(`Snapshot: ${entry.id}`)) {
+        skipped++;
+        continue;
+      }
+
       const snapDir = join(snapshotsDir, entry.id);
       // Snapshot paths are relative to wiki/ (see recordSnapshot); skip a snapshot that has lost a page
       const snapPages = entry.filesChanged ?? [];
@@ -669,6 +679,7 @@ export async function migrateHistoryToGit(
       await git.raw([
         'commit', '--allow-empty',
         '-m', message,
+        '-m', `Snapshot: ${entry.id}`,
         '--date', commitDate,
       ]);
 
@@ -698,14 +709,8 @@ export async function getGraphAtCommit(
 
   const git = getGit(vaultRoot);
   try {
-    // Resolve relative path from git root to vault (in case vault is a subdirectory)
-    const gitRootRaw = await git.raw(['rev-parse', '--show-toplevel']);
-    const gitRoot = gitRootRaw.trim();
-    const { resolve, relative } = await import('node:path');
-    const relPath = relative(resolve(gitRoot), resolve(vaultRoot));
-    const wikiPath = relPath ? `${relPath}/wiki` : 'wiki';
-
-    const tree = await git.raw(['ls-tree', '-r', '--name-only', commitHash, '--', wikiPath]);
+    // Git runs in the vault, so ls-tree paths are relative to it even when the vault is a subdirectory
+    const tree = await git.raw(['ls-tree', '-r', '--name-only', commitHash, '--', 'wiki']);
     const wikiFiles = tree.split('\n').filter(f => f.endsWith('.md'));
 
     const nodes: GraphNodeSnapshot[] = [];
@@ -715,7 +720,7 @@ export async function getGraphAtCommit(
 
     for (const filePath of wikiFiles) {
       try {
-        const content = await git.show([`${commitHash}:${filePath}`]);
+        const content = await git.show([`${commitHash}:./${filePath}`]);
         const parts = filePath.split('/');
         const filename = parts[parts.length - 1] ?? '';
         const id = filename.replace('.md', '');

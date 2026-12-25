@@ -2,9 +2,9 @@ import { Command } from 'commander';
 import chalk from 'chalk';
 import ora from 'ora';
 import { existsSync, statSync } from 'node:fs';
-import { basename, resolve } from 'node:path';
+import { basename, resolve, sep } from 'node:path';
 import { scanFolder } from '../../core/folder-scanner.js';
-import { getVaultConfig } from '../../core/vault.js';
+import { getVaultConfig, type VaultConfig } from '../../core/vault.js';
 import { loadConfig } from '../../core/config.js';
 import { createProviderFromUserConfig } from '../../providers/index.js';
 import { ingestSource } from '../../core/ingest.js';
@@ -12,7 +12,6 @@ import {
   loadManifest,
   saveManifest,
   diffManifest,
-  recordIngest,
   hashFile,
   getFileMtime,
 } from '../../core/source-manifest.js';
@@ -35,6 +34,16 @@ function parseMaxFileSize(input: string | undefined): number {
     throw new Error(`Invalid --max-file-size: ${input}`);
   }
   return Math.floor(n * 1024 * 1024);
+}
+
+/** The vault's own settings (config.yaml may hold a key), schema, pages and raw metadata are not sources */
+function isVaultOwnFile(file: string, config: VaultConfig): boolean {
+  return (
+    file === config.configPath ||
+    file === config.schemaPath ||
+    file.startsWith(config.wikiDir + sep) ||
+    (file.startsWith(config.rawDir + sep) && file.endsWith('.meta.json'))
+  );
 }
 
 export function registerAddSourceCommand(program: Command): void {
@@ -72,12 +81,13 @@ export function registerAddSourceCommand(program: Command): void {
 
       const stat = statSync(absSource);
       const candidateFiles: string[] = stat.isDirectory()
-        ? scanFolder(absSource, 10_000).files
+        ? scanFolder(absSource, 10_000, Infinity).files // --max-file-size is applied, and counted, below
         : [absSource];
 
       const sizedFiles: string[] = [];
       let oversized = 0;
       for (const f of candidateFiles) {
+        if (stat.isDirectory() && isVaultOwnFile(f, vaultConfig)) continue;
         try {
           if (statSync(f).size <= maxFileSize) {
             sizedFiles.push(f);
@@ -139,23 +149,31 @@ export function registerAddSourceCommand(program: Command): void {
         const spinner = ora({ text: `${progress} ${label}`, color: 'cyan' }).start();
 
         try {
+          // Taken before the LLM call: an edit made while it runs must count as a change on the next run
+          const fingerprint = { mtime: getFileMtime(file), sha256: hashFile(file) };
           const result = await ingestSource(file, vaultConfig, provider, {
             verbose: false,
-            force: options.force ?? false,
+            // toIngest lists new files first, then changed ones. A changed file must reach the wiki even when
+            // its text matches an older copy of itself in raw/
+            force: options.force || i >= diff.newFiles.length,
             metadata: { source_type: 'file', original_path: file },
           });
 
           if (result.rejected) {
             spinner.warn(`${progress} ${label} — ${chalk.yellow('duplicate, skipped')}`);
             skipped++;
-            manifest.entries[file] = {
-              mtime: getFileMtime(file),
-              sha256: hashFile(file),
-              ingestedAt: new Date().toISOString(),
-            };
+            manifest.entries[file] = { ...fingerprint, ingestedAt: new Date().toISOString() };
           } else {
             spinner.succeed(`${progress} ${label} → ${chalk.green(`${result.pagesUpdated} pages`)}`);
-            recordIngest(manifest, file);
+            manifest.entries[file] = { ...fingerprint, ingestedAt: new Date().toISOString() };
+            // The copy in raw/ is this same source: a later scan that reaches raw/ must not pay for it again
+            if (result.rawPath !== file) {
+              manifest.entries[result.rawPath] = {
+                mtime: getFileMtime(result.rawPath),
+                sha256: hashFile(result.rawPath),
+                ingestedAt: new Date().toISOString(),
+              };
+            }
             ingested++;
           }
         } catch (err) {
@@ -163,9 +181,9 @@ export function registerAddSourceCommand(program: Command): void {
           spinner.fail(`${progress} ${label} — ${chalk.red(msg.substring(0, 80))}`);
           errors++;
         }
+        // Save after every file, so a run that is stopped does not pay for the finished ones again
+        saveManifest(vaultRoot, manifest);
       }
-
-      saveManifest(vaultRoot, manifest);
 
       console.log();
       console.log(chalk.bold('Results:'));

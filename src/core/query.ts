@@ -104,6 +104,17 @@ Reply with only the page titles, one per line. No explanation.`;
   return selectedPaths.slice(0, 8);
 }
 
+/** Cut pages, best match first, to a shared character budget; each later page keeps room for its first 1,000 characters. */
+function fitPages(pages: string[], budget: number): string[] {
+  let left = budget;
+  return pages.map((page, i) => {
+    const heldForLater = pages.slice(i + 1).reduce((sum, p) => sum + Math.min(p.length, 1000), 0);
+    const fitted = page.substring(0, left - heldForLater);
+    left -= fitted.length;
+    return fitted;
+  });
+}
+
 /** True when the page on disk is the filed answer to this exact question. */
 function isAnswerTo(filePath: string, question: string): boolean {
   try {
@@ -162,7 +173,7 @@ ${question}
 ${indexContent.substring(0, 3000)}
 
 ## Relevant Pages
-${pageContents.join('\n\n---\n\n').substring(0, 20000)}
+${fitPages(pageContents, 20000).join('\n\n---\n\n')}
 
 ## Instructions
 Answer the question based on the wiki content above. Use [[wikilinks]] when referencing pages. Cite your sources. If the wiki doesn't contain enough information, say so clearly.`;

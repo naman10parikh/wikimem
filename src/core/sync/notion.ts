@@ -69,6 +69,10 @@ function blockToMd(block: NotionBlock): string {
     case 'code': return `\`\`\`${data?.language ?? ''}\n${text}\n\`\`\``;
     case 'quote': case 'callout': return `> ${text}`;
     case 'divider': return '---';
+    case 'table_row': {
+      const row = block['table_row'] as { cells?: RichTextItem[][] } | undefined;
+      return `| ${(row?.cells ?? []).map((cell) => richText(cell)).join(' | ')} |`;
+    }
     case 'toggle': return `<details><summary>${text}</summary></details>`;
     default: return text;
   }
@@ -115,7 +119,7 @@ async function fetchBlocks(pageId: string, token: string): Promise<NotionBlock[]
   return blocks;
 }
 
-async function fetchPages(token: string, max: number): Promise<NotionPage[]> {
+async function fetchPages(token: string, max: number, query?: string): Promise<NotionPage[]> {
   const pages: NotionPage[] = [];
   let cursor: string | null = null;
   do {
@@ -123,6 +127,7 @@ async function fetchPages(token: string, max: number): Promise<NotionPage[]> {
       filter: { property: 'object', value: 'page' },
       page_size: Math.min(max - pages.length, 100),
     };
+    if (query) body.query = query;
     if (cursor) body.start_cursor = cursor;
     const res = await notionFetch<Paginated<NotionPage>>(`${NOTION_API}/search`, token, 'POST', body);
     pages.push(...res.results);
@@ -131,10 +136,31 @@ async function fetchPages(token: string, max: number): Promise<NotionPage[]> {
   return pages.slice(0, max);
 }
 
-async function syncPage(page: NotionPage, outDir: string, token: string): Promise<string> {
+/** Sub-pages and databases are synced on their own, so their content is not copied into the parent */
+const SYNCED_SEPARATELY = new Set(['child_page', 'child_database']);
+const LIST_ITEMS = new Set(['bulleted_list_item', 'numbered_list_item', 'to_do']);
+
+/** Notion returns one level of blocks per call, so blocks with children are fetched level by level */
+async function renderBlocks(parentId: string, token: string, errors: string[]): Promise<string> {
+  const parts: string[] = [];
+  for (const block of await fetchBlocks(parentId, token)) {
+    const md = blockToMd(block);
+    let inner = '';
+    if (block.has_children && !SYNCED_SEPARATELY.has(block.type)) {
+      // A nested block that cannot be read is reported, and the rest of the page is still saved
+      try { inner = await renderBlocks(block.id, token, errors); }
+      catch (err) { errors.push(`Block ${block.id}: ${errMsg(err)}`); }
+    }
+    if (inner && block.type === 'toggle') parts.push(md.replace(/<\/details>$/, () => `\n\n${inner}\n\n</details>`));
+    else if (inner && LIST_ITEMS.has(block.type)) parts.push(`${md}\n\n${inner.replace(/^(?=.)/gm, '    ')}`);
+    else parts.push(md, inner);
+  }
+  return parts.filter(Boolean).join('\n\n');
+}
+
+async function syncPage(page: NotionPage, outDir: string, token: string, errors: string[]): Promise<string> {
   const title = pageTitle(page);
-  const blocks = await fetchBlocks(page.id, token);
-  const md = blocks.map(blockToMd).filter(Boolean).join('\n\n');
+  const md = await renderBlocks(page.id, token, errors);
   const content = frontmatter(page.id, page.last_edited_time, title) + `# ${title}\n\n${md}\n`;
   // Titles are not unique, so the page ID keeps pages from overwriting each other
   const fp = join(outDir, `${slugify(title) || 'untitled'}-${page.id}.md`);
@@ -176,7 +202,7 @@ export async function previewNotion(options: NotionSyncOptions): Promise<SyncPre
   const max = filters.maxItems ?? options.maxPages ?? 50;
 
   try {
-    let pages = await fetchPages(options.token, max);
+    let pages = await fetchPages(options.token, max, filters.query);
     if (filters.since) {
       pages = pages.filter((p) => isAfterSince(p.last_edited_time, filters.since));
     }
@@ -225,12 +251,12 @@ export async function syncNotion(options: NotionSyncOptions): Promise<PlatformSy
   if (!existsSync(outDir)) mkdirSync(outDir, { recursive: true });
 
   try {
-    let pages = await fetchPages(options.token, max);
+    let pages = await fetchPages(options.token, max, filters.query);
     if (filters.since) {
       pages = pages.filter((p) => isAfterSince(p.last_edited_time, filters.since));
     }
     for (const page of pages) {
-      try { await syncPage(page, outDir, options.token); filesWritten++; }
+      try { await syncPage(page, outDir, options.token, errors); filesWritten++; }
       catch (err) { errors.push(`Page ${page.id}: ${errMsg(err)}`); }
     }
   } catch (err) { errors.push(`Search pages: ${errMsg(err)}`); }

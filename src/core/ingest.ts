@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, readdirSync, statSync } from 'node:fs';
-import { join, basename, extname, resolve } from 'node:path';
+import { join, basename, extname, resolve, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { LLMProvider, LLMResponse } from '../providers/types.js';
 import type { VaultConfig } from './vault.js';
@@ -47,6 +47,7 @@ export async function ingestSource(
 ): Promise<IngestResult> {
   const { pipelineEvents } = await import('./pipeline-events.js');
   pipelineEvents.startRun(source);
+  pipelineEvents.inFlight.add(source);
 
   try {
     return await _ingestSourceInner(source, config, provider, options, pipelineEvents);
@@ -54,6 +55,8 @@ export async function ingestSource(
     const msg = err instanceof Error ? err.message : String(err);
     pipelineEvents.errorRun(msg);
     throw err;
+  } finally {
+    pipelineEvents.inFlight.delete(source);
   }
 }
 
@@ -65,6 +68,10 @@ async function _ingestSourceInner(
   pipelineEvents: Awaited<typeof import('./pipeline-events.js')>['pipelineEvents'],
 ): Promise<IngestResult> {
   pipelineEvents.emitStep('detect', 'running', `Detecting type of ${basename(source)}`);
+
+  if (options.category && leavesWiki(options.category)) {
+    throw new Error(`Category must be a folder inside wiki/: ${options.category}`);
+  }
 
   const isUrl = source.startsWith('http://') || source.startsWith('https://');
   const now = new Date().toISOString().split('T')[0] ?? '';
@@ -86,17 +93,19 @@ async function _ingestSourceInner(
     // Will save to raw/ after dedup check
     const dateDir = join(config.rawDir, now);
     mkdirSync(dateDir, { recursive: true });
-    rawPath = join(dateDir, `${slugify(title)}.md`);
+    // A title with no letters or digits has an empty slug, which would name a hidden file ".md"
+    rawPath = join(dateDir, `${slugify(title) || slugify(new URL(source).hostname)}.md`);
     needsCopyToRaw = true;
   } else {
     if (!existsSync(source)) {
       throw new Error(`File not found: ${source}`);
     }
     const ext = extname(source).toLowerCase();
-    rawPath = source;
+    rawPath = resolve(source); // Pages cite this path, so it must not depend on the current folder
 
     // Determine raw path but don't copy yet (dedup check first)
-    if (!source.startsWith(config.rawDir)) {
+    // Compare full paths: `raw/note.md` typed inside the vault is already in raw/, and `raw-old/` is not
+    if (!rawPath.startsWith(resolve(config.rawDir) + sep)) {
       const dateDir = join(config.rawDir, now);
       mkdirSync(dateDir, { recursive: true });
       rawPath = join(dateDir, basename(source));
@@ -201,7 +210,10 @@ async function _ingestSourceInner(
     const existingPages = listWikiPages(config.wikiDir);
     // Only skip self-match when source is already in raw/ (not being copied)
     const skipSelf = needsCopyToRaw ? undefined : rawPath;
-    const isDuplicate = await checkDuplicate(content, existingPages, provider, config.rawDir, skipSelf);
+    // An image, audio or video file may have been taken in without a key, as a placeholder: let it be ingested again
+    const isMedia = isImageFile(source) || isAudioFile(source) || isVideoFile(source);
+    const originalFile = isUrl || isMedia ? undefined : source;
+    const isDuplicate = await checkDuplicate(content, existingPages, provider, config.rawDir, skipSelf, originalFile);
     if (isDuplicate.duplicate) {
       // The same source ingested again: the file at rawPath is the accepted copy, not a rejected one
       const acceptedBefore = needsCopyToRaw && existsSync(rawPath) && !wasRejected(rawPath);
@@ -290,6 +302,11 @@ async function _ingestSourceInner(
     durationMs: llmDuration,
   });
 
+  // Nothing to write: fail before the copy to raw/, so a retry is not taken for a duplicate
+  if (!response.content.trim()) {
+    throw new Error('The LLM returned an empty reply, so no page was written. Try again.');
+  }
+
   pipelineEvents.emitStep('copy-raw', 'running', 'Copying to raw/...');
 
   // Step 3.5: Copy source to raw/ only once the LLM has answered. A copy left by a failed call would make
@@ -315,6 +332,10 @@ async function _ingestSourceInner(
 
   // Step 4: Parse LLM response into wiki pages
   const pages = parseLLMPages(response.content);
+  for (const page of pages) {
+    // Name the fallback page after its source, or the next one would replace it
+    if (page.title === UNTITLED_SOURCE) page.title = `${UNTITLED_SOURCE} (${title})`;
+  }
   let pagesUpdated = 0;
   let linksAdded = 0;
 
@@ -467,11 +488,12 @@ async function checkDuplicate(
   _provider: LLMProvider,
   rawDir?: string,
   currentRawPath?: string,
+  sourcePath?: string,
 ): Promise<DuplicateCheck> {
   // Check 1: Exact content hash match against existing raw sources
   if (rawDir && existsSync(rawDir)) {
     const newHash = createHash('sha256').update(content).digest('hex');
-    const existingHash = findExistingRawHash(rawDir, newHash, content, currentRawPath);
+    const existingHash = findExistingRawHash(rawDir, newHash, content, currentRawPath, sourcePath);
     if (existingHash) {
       return {
         duplicate: true,
@@ -533,6 +555,7 @@ function findExistingRawHash(
   _newHash: string,
   newContent: string,
   skipPath?: string,
+  sourcePath?: string,
 ): string | undefined {
   const newNorm = newContent.trim();
   const skipResolved = skipPath ? resolve(skipPath) : undefined;
@@ -542,7 +565,7 @@ function findExistingRawHash(
       const full = join(rawDir, entry);
       const stat = statSync(full);
       if (stat.isDirectory()) {
-        const result = findExistingRawHash(full, _newHash, newContent, skipPath);
+        const result = findExistingRawHash(full, _newHash, newContent, skipPath, sourcePath);
         if (result) return result;
       } else if (!entry.endsWith('.meta.json') && !entry.startsWith('.')) {
         // Skip the file we're currently ingesting
@@ -550,6 +573,10 @@ function findExistingRawHash(
         // A raw file that was itself turned away never reached the wiki, so it cannot rule this one out
         if (skipResolved && wasRejected(full)) continue;
         try {
+          // raw/ holds the file as it came, while newContent is converted text for most formats
+          if (sourcePath && stat.size === statSync(sourcePath).size && readFileSync(full).equals(readFileSync(sourcePath))) {
+            return basename(full);
+          }
           const existing = readFileSync(full, 'utf-8').trim();
           if (existing === newNorm) return basename(full);
         } catch {
@@ -629,6 +656,9 @@ ${content.substring(0, 12000)}
 ${userInstructions}`;
 }
 
+/** Title of the page made when the LLM answer has no page blocks */
+const UNTITLED_SOURCE = 'Untitled Source';
+
 interface ParsedPage {
   title: string;
   category: string;
@@ -649,6 +679,11 @@ function findPageEnd(block: string): number {
   return block.length;
 }
 
+/** True when a category would put its page outside wiki/ */
+function leavesWiki(category: string): boolean {
+  return category.split(/[\\/]/).some((part) => part.trim() === '..');
+}
+
 function parseLLMPages(response: string): ParsedPage[] {
   const pages: ParsedPage[] = [];
   const pageBlocks = response.split('```page').slice(1);
@@ -667,9 +702,10 @@ function parseLLMPages(response: string): ParsedPage[] {
     const content = separatorIdx >= 0 ? lines.slice(separatorIdx + 1).join('\n').trim() : '';
 
     if (titleLine && categoryLine) {
+      const category = categoryLine.replace('CATEGORY:', '').trim();
       pages.push({
         title: titleLine.replace('TITLE:', '').trim(),
-        category: categoryLine.replace('CATEGORY:', '').trim(),
+        category: leavesWiki(category) ? 'sources' : category, // The answer can carry text from an untrusted source
         tags: (tagsLine?.replace('TAGS:', '').trim() ?? '').split(',').map((t) => t.trim()).filter(Boolean),
         summary: summaryLine?.replace('SUMMARY:', '').trim() ?? '',
         tldr: tldrLine?.replace('TLDR:', '').trim() ?? '',
@@ -681,7 +717,7 @@ function parseLLMPages(response: string): ParsedPage[] {
   // If no structured pages found, create a single source page
   if (pages.length === 0 && response.trim().length > 0) {
     pages.push({
-      title: 'Untitled Source',
+      title: UNTITLED_SOURCE,
       category: 'sources',
       tags: [],
       summary: 'Auto-generated source page',
@@ -726,15 +762,29 @@ export function collectFiles(dir: string, recursive: boolean): string[] {
   return files;
 }
 
+/** True only when both files can be read and differ: two folders may each hold a README.md */
+function isDifferentFile(a: string, b: string): boolean {
+  try {
+    return !readFileSync(a).equals(readFileSync(b));
+  } catch {
+    return false; // The logged source is gone or is a URL, so the name is all there is to go on
+  }
+}
+
 /** Check if a file was already ingested by reading log.md */
 export function isAlreadyIngested(logPath: string, filePath: string): boolean {
   if (!existsSync(logPath)) return false;
   const log = readFileSync(logPath, 'utf-8');
   const fileName = basename(filePath);
   // Compare whole names: "notes.md" is not "meeting-notes.md"
+  let day = '';
   return log.split('\n').some((line) => {
+    day = line.match(/^## \[(\d{4}-\d{2}-\d{2}) /)?.[1] ?? day;
     const source = line.match(/^Processed (.+)\. Created\/updated \d+ pages\.$/)?.[1];
-    return source !== undefined && basename(source) === fileName;
+    if (source === undefined || basename(source) !== fileName) return false;
+    // The copy that ingest saved in raw/ stays done, even when its original was edited later
+    const savedCopy = join(logPath, '..', '..', 'raw', day, fileName);
+    return resolve(filePath) === resolve(savedCopy) || !isDifferentFile(source, filePath);
   });
 }
 

@@ -10,7 +10,8 @@ export class OpenAIProvider implements LLMProvider {
   constructor(model?: string, apiKey?: string) {
     this.resolvedApiKey = apiKey ?? process.env['OPENAI_API_KEY'];
     this.client = new OpenAI({
-      apiKey: this.resolvedApiKey,
+      // The SDK throws here on a missing key; chat() reports it instead, and only when a model is needed
+      apiKey: this.resolvedApiKey ?? '',
     });
     this.defaultModel = model ?? 'gpt-4o';
   }
@@ -32,7 +33,8 @@ export class OpenAIProvider implements LLMProvider {
     try {
       const response = await this.client.chat.completions.create({
         model: options?.model ?? this.defaultModel,
-        max_tokens: options?.maxTokens ?? 4096,
+        // Not max_tokens: it is deprecated, and reasoning models refuse it
+        max_completion_tokens: options?.maxTokens ?? 4096,
         messages: allMessages.map((m) => ({
           role: m.role,
           content: m.content,

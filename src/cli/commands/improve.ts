@@ -33,12 +33,17 @@ export function registerImproveCommand(program: Command): void {
         process.exit(1);
       }
 
+      // No score reaches NaN, so a bad threshold would make improve edit a healthy wiki
+      const wantedThreshold = options.threshold || (userConfig.improve?.threshold ?? 80);
+      const threshold = Number(wantedThreshold);
+      if (!Number.isFinite(threshold)) {
+        console.error(chalk.red(`Invalid threshold: ${wantedThreshold}. Use a number from 0 to 100.`));
+        process.exit(1);
+      }
+
       const provider = createProviderFromUserConfig(userConfig, {
         providerOverride: options.provider,
       });
-      const threshold = options.threshold
-        ? parseInt(options.threshold, 10)
-        : (userConfig.improve?.threshold ?? 80);
 
       const spinner = ora('Evaluating wiki quality...').start();
 
@@ -76,7 +81,7 @@ export function registerImproveCommand(program: Command): void {
           for (const action of result.actions) {
             const prefix = options.dryRun
               ? chalk.dim('[dry-run]')
-              : action.applied ? chalk.green('[applied]') : chalk.red('[failed]');
+              : action.applied ? chalk.green('[applied]') : chalk.yellow('[not applied]');
             console.log(`  ${prefix} ${action.type}: ${action.description}`);
           }
         }

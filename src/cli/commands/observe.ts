@@ -4,7 +4,6 @@ import ora from 'ora';
 import { resolve } from 'node:path';
 import { existsSync } from 'node:fs';
 import { getVaultConfig } from '../../core/vault.js';
-import { loadConfig } from '../../core/config.js';
 import { runObserver } from '../../core/observer.js';
 
 interface ObserveOptions {
@@ -31,15 +30,12 @@ export function registerObserveCommand(program: Command): void {
     .action(async (options: ObserveOptions) => {
       const vaultRoot = resolve(options.vault ?? '.');
       const config = getVaultConfig(vaultRoot);
-      const userConfig = loadConfig(config.configPath);
 
       if (!existsSync(config.schemaPath)) {
         console.error(chalk.red('Not a wikimem vault. Run `wikimem init` first.'));
         process.exit(1);
       }
 
-      // Model: CLI flag > config observer_model field > observer default
-      const model = options.model ?? userConfig.observer_model;
       const maxPagesToReview = options.maxPages ? parseInt(options.maxPages, 10) : undefined;
       const maxBudget = options.budget ? parseFloat(options.budget) : 2.0;
       const autoImprove = options.improve ?? false;
@@ -49,7 +45,7 @@ export function registerObserveCommand(program: Command): void {
 
       try {
         const report = await runObserver(config, {
-          model,
+          model: options.model, // without the flag, the observer uses observer_model from config.yaml
           maxPagesToReview,
           autoImprove,
           maxImprovements,

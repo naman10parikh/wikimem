@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -61,16 +62,33 @@ export interface PipelineSummary {
 const MAX_PERSISTED_RUNS = 50;
 
 class PipelineEventBus extends EventEmitter {
-  private currentRun: PipelineRun | null = null;
+  // Several ingests can run at once, so each async flow keeps its own run
+  private ownRun = new AsyncLocalStorage<PipelineRun | null>();
+  private active = new Set<PipelineRun>();
   private runs: PipelineRun[] = [];
   private persistPath: string | null = null;
+  /** Sources this process is ingesting right now */
+  readonly inFlight = new Set<string>();
+
+  private get currentRun(): PipelineRun | null {
+    return this.ownRun.getStore() ?? null;
+  }
+
+  private set currentRun(run: PipelineRun | null) {
+    const own = this.ownRun.getStore();
+    if (run) this.active.add(run);
+    else if (own) this.active.delete(own);
+    this.ownRun.enterWith(run);
+  }
 
   /**
    * Enable file-based persistence so runs survive server restarts.
    * Call once at startup with the vault root path.
    */
   initPersistence(vaultRoot: string): void {
-    this.persistPath = join(vaultRoot, '.wikimem', 'pipeline-runs.json');
+    const path = join(vaultRoot, '.wikimem', 'pipeline-runs.json');
+    if (this.persistPath && this.persistPath !== path) this.runs = []; // another vault's runs
+    this.persistPath = path;
     this.loadFromDisk();
   }
 
@@ -80,7 +98,15 @@ class PipelineEventBus extends EventEmitter {
       const raw = readFileSync(this.persistPath, 'utf-8');
       const data = JSON.parse(raw) as PipelineRun[];
       if (Array.isArray(data)) {
-        this.runs = data.slice(-MAX_PERSISTED_RUNS);
+        // Loaded again while ingests run: the copy in memory has the latest steps and the LLM trace
+        const byId = new Map(this.runs.map((r) => [r.id, r]));
+        for (const run of data) {
+          const held = byId.get(run.id);
+          if (!held || held.events.length < run.events.length) byId.set(run.id, run);
+        }
+        this.runs = [...byId.values()]
+          .sort((a, b) => a.startedAt.localeCompare(b.startedAt))
+          .slice(-MAX_PERSISTED_RUNS);
       }
     } catch {
       // Corrupted file — start fresh, the next save will overwrite
@@ -202,8 +228,9 @@ class PipelineEventBus extends EventEmitter {
     return [...this.runs].reverse();
   }
 
+  /** The newest run still in progress, whoever asks */
   getCurrentRun(): PipelineRun | null {
-    return this.currentRun;
+    return [...this.active].at(-1) ?? null;
   }
 }
 

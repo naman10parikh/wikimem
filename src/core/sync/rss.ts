@@ -44,14 +44,38 @@ function stripCdata(text: string): string {
   return text.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
 }
 
-function stripHtml(html: string): string {
-  return html.replace(/<[^>]*>/g, '').trim();
+const ENTITIES = new Map([['amp', '&'], ['lt', '<'], ['gt', '>'], ['quot', '"'], ['apos', "'"], ['nbsp', ' ']]);
+
+function decodeEntities(text: string): string {
+  return text.replace(/&(?:#x([0-9a-f]+)|#(\d+)|([a-z]+));/gi, (match: string, hex?: string, dec?: string, name?: string) => {
+    if (name) return ENTITIES.get(name.toLowerCase()) ?? match;
+    const code = hex ? parseInt(hex, 16) : Number(dec);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : match;
+  });
 }
 
-function extractTag(xml: string, tag: string): string {
+/** Entities are decoded outside CDATA only: inside it, text is already literal */
+function decodeXml(text: string): string {
+  return text
+    .split(/(<!\[CDATA\[[\s\S]*?\]\]>)/)
+    .map((part) => (part.startsWith('<![CDATA[') ? stripCdata(part) : decodeEntities(part)))
+    .join('');
+}
+
+/** A '<' starts a tag only when a letter, '/', '!' or '?' follows, so 'a < b' stays */
+function stripHtml(html: string): string {
+  return html.replace(/<[a-z/!?][^>]*>/gi, '').trim();
+}
+
+function extractTag(xml: string, tag: string, unwrap: (text: string) => string = stripCdata): string {
   const re = new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'i');
   const match = re.exec(xml);
-  return match ? stripCdata(match[1] ?? '').trim() : '';
+  return match ? unwrap(match[1] ?? '').trim() : '';
+}
+
+/** Plain text of a tag that holds HTML, either escaped or in CDATA */
+function extractHtmlText(xml: string, tag: string): string {
+  return decodeEntities(stripHtml(extractTag(xml, tag, decodeXml)));
 }
 
 function extractAtomLink(xml: string): string {
@@ -75,9 +99,9 @@ function slugify(text: string): string {
 function parseRss2Items(xml: string): FeedItem[] {
   const items = xml.match(/<item[\s>][\s\S]*?<\/item>/gi) ?? [];
   return items.map((block) => ({
-    title: stripHtml(extractTag(block, 'title')),
-    link: extractTag(block, 'link'),
-    description: stripHtml(extractTag(block, 'description')),
+    title: decodeEntities(stripHtml(extractTag(block, 'title'))),
+    link: decodeEntities(extractTag(block, 'link')),
+    description: extractHtmlText(block, 'description'),
     pubDate: extractTag(block, 'pubDate'),
   }));
 }
@@ -85,9 +109,9 @@ function parseRss2Items(xml: string): FeedItem[] {
 function parseAtomEntries(xml: string): FeedItem[] {
   const entries = xml.match(/<entry[\s>][\s\S]*?<\/entry>/gi) ?? [];
   return entries.map((block) => ({
-    title: stripHtml(extractTag(block, 'title')),
-    link: extractAtomLink(block),
-    description: stripHtml(extractTag(block, 'summary') || extractTag(block, 'content')),
+    title: decodeEntities(stripHtml(extractTag(block, 'title'))),
+    link: decodeEntities(extractAtomLink(block)),
+    description: extractHtmlText(block, 'summary') || extractHtmlText(block, 'content'),
     pubDate: extractTag(block, 'updated') || extractTag(block, 'published'),
   }));
 }
@@ -118,7 +142,8 @@ async function fetchPageContent(url: string): Promise<string> {
     });
     if (!res.ok) return '';
     const html = await res.text();
-    const stripped = stripHtml(html);
+    // Drop scripts and styles with their contents, or they fill the size limit before the article starts
+    const stripped = stripHtml(html.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ''));
     return stripped.slice(0, MAX_PAGE_CONTENT_BYTES);
   } catch {
     return '';

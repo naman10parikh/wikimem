@@ -89,10 +89,15 @@ export function bm25Search(query: string, documents: Document[]): SearchResult[]
   return results.sort((a, b) => b.score - a.score);
 }
 
+/** Chinese and Japanese put no spaces between words, so each character is its own token */
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+
 export function tokenize(text: string): string[] {
   return text
     .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, ' ')
+    .normalize('NFC')
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
+    .replace(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu, ' $& ')
     .split(/\s+/)
-    .filter((t) => t.length > 2);
+    .filter((t) => t.length > 2 || UNSPACED.test(t));
 }

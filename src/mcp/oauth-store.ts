@@ -172,16 +172,21 @@ export function pruneExpiredRefreshTokens(): void {
 // ─── Session state for consent dedup ───────────────────────────────────────
 
 /**
- * Remember which clients have already been allowed in the current server
- * process so a second authorize request for the same client bypasses the
- * consent screen. Local-single-user only — this is not a long-lived grant.
+ * Remember which scopes each client has already been allowed in the current
+ * server process so a second authorize request for the same access bypasses the
+ * consent screen. A scope the user has not seen yet always asks again.
+ * Local-single-user only — this is not a long-lived grant.
  */
-const sessionApprovedClients = new Set<string>();
+const sessionApprovedScopes = new Map<string, Set<string>>();
 
-export function hasSessionApproval(clientId: string): boolean {
-  return sessionApprovedClients.has(clientId);
+export function hasSessionApproval(clientId: string, scope: string): boolean {
+  const approved = sessionApprovedScopes.get(clientId);
+  if (!approved) return false;
+  return scope.split(/\s+/).filter(Boolean).every((s) => approved.has(s));
 }
 
-export function recordSessionApproval(clientId: string): void {
-  sessionApprovedClients.add(clientId);
+export function recordSessionApproval(clientId: string, scope: string): void {
+  const approved = sessionApprovedScopes.get(clientId) ?? new Set<string>();
+  for (const s of scope.split(/\s+/).filter(Boolean)) approved.add(s);
+  sessionApprovedScopes.set(clientId, approved);
 }

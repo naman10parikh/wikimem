@@ -5,7 +5,7 @@
 
 import { existsSync, mkdirSync, writeFileSync, readFileSync, statSync } from 'node:fs';
 import { join, basename, extname, relative } from 'node:path';
-import { getVaultConfig, listWikiPages, readWikiPage, getVaultStats, extractWikilinks } from './vault.js';
+import { getVaultConfig, listWikiPages, readWikiPage, getVaultStats, extractWikilinks, wikilinkTarget } from './vault.js';
 import type { VaultConfig, WikiPage } from './vault.js';
 
 export interface PublishOptions {
@@ -61,12 +61,13 @@ export function publishWiki(vaultRoot: string, options: PublishOptions): Publish
       }
       while (usedSlugs.has(slug.toLowerCase())) slug += '-2';
       usedSlugs.add(slug.toLowerCase());
-      const category = (page.frontmatter['type'] as string)
-        ?? (page.frontmatter['category'] as string)
-        ?? inferCategory(pagePath, config);
-      const summary = (page.frontmatter['summary'] as string)
+      // YAML can read these as a number, a list or a Date, not only a string
+      const category = String(page.frontmatter['type']
+        ?? page.frontmatter['category']
+        ?? inferCategory(pagePath, config));
+      const summary = String(page.frontmatter['summary']
         ?? page.content.split(/[.!?]\s/)[0]?.substring(0, 160)
-        ?? '';
+        ?? '');
       const updated = getUpdatedDate(page, pagePath);
 
       pageMetas.push({
@@ -135,7 +136,11 @@ function generateStaticSite(pages: PageMeta[], options: PublishOptions, config: 
   mkdirSync(pagesDir, { recursive: true });
 
   const titleMap = new Map(pages.map((p) => [p.title, p.slug]));
-  const titleMapLower = new Map(pages.map((p) => [p.title.toLowerCase(), p.slug]));
+  // A wikilink may name a page by its file name too; a title wins when both match
+  const titleMapLower = new Map<string, string>([
+    ...pages.map((p) => [basename(p.path, extname(p.path)).toLowerCase(), p.slug] as const),
+    ...pages.map((p) => [p.title.toLowerCase(), p.slug] as const),
+  ]);
 
   let count = 0;
 
@@ -212,11 +217,11 @@ function renderRelatedLinks(
   titleMapLower: Map<string, string>,
 ): string {
   const links = wikilinks.map((link) => {
-    const slug = titleMap.get(link) ?? titleMapLower.get(link.toLowerCase());
+    const { slug, label } = resolveWikilink(link, titleMap, titleMapLower);
     if (slug) {
-      return `<a href="${slug}.html">${escapeHtml(link)}</a>`;
+      return `<a href="${encodeURIComponent(slug)}.html">${escapeHtml(label)}</a>`;
     }
-    return `<span class="broken-link">${escapeHtml(link)}</span>`;
+    return `<span class="broken-link">${escapeHtml(label)}</span>`;
   });
 
   return `<aside class="related-pages">
@@ -237,7 +242,7 @@ function renderIndexHtml(pages: PageMeta[], options: PublishOptions, config: Vau
         .map(
           (p) =>
             `<li>
-          <a href="pages/${p.slug}.html">${escapeHtml(p.title)}</a>
+          <a href="pages/${encodeURIComponent(p.slug)}.html">${escapeHtml(p.title)}</a>
           <span class="item-meta">${p.wordCount} words</span>
         </li>`,
         )
@@ -298,8 +303,8 @@ function generateRssFeed(pages: PageMeta[], options: PublishOptions): void {
     .map(
       (p) => `    <item>
       <title>${xmlEscape(p.title)}</title>
-      <link>${xmlEscape(baseUrl)}/pages/${p.slug}.html</link>
-      <guid isPermaLink="true">${xmlEscape(baseUrl)}/pages/${p.slug}.html</guid>
+      <link>${xmlEscape(baseUrl)}/pages/${encodeURIComponent(p.slug)}.html</link>
+      <guid isPermaLink="true">${xmlEscape(baseUrl)}/pages/${encodeURIComponent(p.slug)}.html</guid>
       <description>${xmlEscape(p.summary)}</description>
       <category>${xmlEscape(p.category)}</category>
       <pubDate>${new Date(p.updated).toUTCString()}</pubDate>
@@ -338,8 +343,8 @@ function generateJsonFeed(pages: PageMeta[], options: PublishOptions): void {
     description: options.description,
     authors: [{ name: options.author }],
     items: recent.map((p) => ({
-      id: `${baseUrl}/pages/${p.slug}.html`,
-      url: `${baseUrl}/pages/${p.slug}.html`,
+      id: `${baseUrl}/pages/${encodeURIComponent(p.slug)}.html`,
+      url: `${baseUrl}/pages/${encodeURIComponent(p.slug)}.html`,
       title: p.title,
       summary: p.summary,
       date_modified: new Date(p.updated).toISOString(),
@@ -464,22 +469,26 @@ function markdownToHtml(
 ): string {
   let html = md;
 
-  // Wikilinks → real links
-  html = html.replace(/\[\[([^\]]+)\]\]/g, (_, title: string) => {
-    const slug = titleMap.get(title) ?? titleMapLower.get(title.toLowerCase());
-    if (slug) {
-      return `<a href="${slug}.html" class="wiki-link">${escapeHtml(title)}</a>`;
-    }
-    return `<span class="wiki-link broken">${escapeHtml(title)}</span>`;
-  });
+  // Take code out first, so no rule below rewrites it; it goes back in at the end
+  const codes: string[] = [];
+  const stash = (code: string): string => `\u0000${codes.push(code) - 1}\u0000`;
 
   // Fenced code blocks
-  html = html.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => {
-    return `<pre><code class="language-${lang || 'text'}">${escapeHtml(code.trim())}</code></pre>`;
+  html = html.replace(/```([^\s`]*)[ \t\r]*\n([\s\S]*?)```/g, (_, lang: string, code: string) => {
+    return `<pre>${stash(`<code class="language-${escapeHtml(lang || 'text')}">${escapeHtml(code.trim())}</code>`)}</pre>`;
   });
 
   // Inline code
-  html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
+  html = html.replace(/`([^`\n]+)`/g, (_, code: string) => stash(`<code>${escapeHtml(code)}</code>`));
+
+  // Wikilinks → real links
+  html = html.replace(/\[\[([^\]]+)\]\]/g, (_, title: string) => {
+    const { slug, label } = resolveWikilink(title, titleMap, titleMapLower);
+    if (slug) {
+      return `<a href="${encodeURIComponent(slug)}.html" class="wiki-link">${escapeHtml(label)}</a>`;
+    }
+    return `<span class="wiki-link broken">${escapeHtml(label)}</span>`;
+  });
 
   // Headings
   html = html.replace(/^#### (.+)$/gm, '<h4>$1</h4>');
@@ -536,7 +545,7 @@ function markdownToHtml(
     }
   }
 
-  return result.join('\n');
+  return result.join('\n').replace(/\u0000(\d+)\u0000/g, (_, n: string) => codes[Number(n)] ?? '');
 }
 
 function escapeHtml(s: string): string {
@@ -545,6 +554,20 @@ function escapeHtml(s: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+/** The page a wikilink opens and the text it shows. The full text is tried first, since a title may hold '|' or '#'. */
+function resolveWikilink(
+  link: string,
+  titleMap: Map<string, string>,
+  titleMapLower: Map<string, string>,
+): { slug: string | undefined; label: string } {
+  const exact = titleMap.get(link) ?? titleMapLower.get(link.toLowerCase());
+  if (exact) return { slug: exact, label: link };
+  return {
+    slug: titleMapLower.get(wikilinkTarget(link).toLowerCase()),
+    label: link.slice(link.indexOf('|') + 1).trim() || link,
+  };
 }
 
 function xmlEscape(s: string): string {

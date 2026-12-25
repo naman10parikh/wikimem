@@ -121,7 +121,8 @@ function extractSlideTitle(xml: string): string {
 
   for (const phType of titleTypes) {
     const phPattern = new RegExp(
-      `<p:sp>([\\s\\S]*?)<p:ph[^>]*type="${phType}"[^>]*/?>([\\s\\S]*?)</p:sp>`,
+      // The gap must not cross </p:sp>, or the match starts in an earlier shape
+      `<p:sp>((?:(?!</p:sp>)[\\s\\S])*?)<p:ph[^>]*type="${phType}"[^>]*/?>([\\s\\S]*?)</p:sp>`,
       'g'
     );
     let match: RegExpExecArray | null;
@@ -147,10 +148,14 @@ function extractBodyParagraphs(xml: string, titleText: string): Paragraph[] {
   const paragraphs: Paragraph[] = [];
 
   // Extract all shape bodies, skipping title/subtitle placeholders
-  const shapeRegex = /<p:sp>([\s\S]*?)<\/p:sp>/g;
+  const shapeRegex = /<p:sp>([\s\S]*?)<\/p:sp>|<a:tbl>([\s\S]*?)<\/a:tbl>/g;
   let shapeMatch: RegExpExecArray | null;
 
   while ((shapeMatch = shapeRegex.exec(xml)) !== null) {
+    if (shapeMatch[2] !== undefined) {
+      paragraphs.push(...parseTableRows(shapeMatch[2]));
+      continue;
+    }
     const shapeXml = shapeMatch[1] ?? '';
 
     // Skip title/subtitle placeholder shapes
@@ -174,6 +179,17 @@ function extractBodyParagraphs(xml: string, titleText: string): Paragraph[] {
   }
 
   return paragraphs;
+}
+
+/**
+ * Turn an <a:tbl> into one plain line per row, with cells split by " | ".
+ */
+function parseTableRows(tableXml: string): Paragraph[] {
+  return [...tableXml.matchAll(/<a:tr\b[^>]*>([\s\S]*?)<\/a:tr>/g)]
+    .map((row) => [...(row[1] ?? '').matchAll(/<a:tc(?:\s[^>]*)?>([\s\S]*?)<\/a:tc>/g)]
+      .map((cell) => parseParagraphs(cell[1] ?? '').map((p) => p.text).join(' ')))
+    .filter((cells) => cells.some((text) => text.length > 0))
+    .map((cells) => ({ text: cells.join(' | '), level: 0, bullet: 'none', isBold: false }));
 }
 
 /**

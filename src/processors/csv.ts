@@ -47,7 +47,8 @@ export async function processCsv(filePath: string): Promise<CsvResult> {
     };
   }
 
-  const columnCount = Math.max(...rows.map((r) => r.length));
+  // Not Math.max(...rows): a large file has more rows than a call can take arguments
+  const columnCount = rows.reduce((max, r) => Math.max(max, r.length), 0);
   const rowCount = rows.length - 1; // exclude header row
   const columnTypes = detectColumnTypes(rows);
   const tableContent = buildTable(rows, columnCount);

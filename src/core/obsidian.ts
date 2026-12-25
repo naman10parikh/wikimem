@@ -145,23 +145,12 @@ export function setupObsidian(root: string): void {
 
   const config = getDefaultObsidianConfig();
 
-  writeFileSync(
-    join(obsidianDir, 'app.json'),
-    JSON.stringify(config.app, null, 2),
-    'utf-8',
-  );
-
-  writeFileSync(
-    join(obsidianDir, 'graph.json'),
-    JSON.stringify(config.graph, null, 2),
-    'utf-8',
-  );
-
-  writeFileSync(
-    join(obsidianDir, 'appearance.json'),
-    JSON.stringify(config.appearance, null, 2),
-    'utf-8',
-  );
+  // A folder that is already an Obsidian vault keeps its own settings
+  const files = { 'app.json': config.app, 'graph.json': config.graph, 'appearance.json': config.appearance };
+  for (const [name, settings] of Object.entries(files)) {
+    const path = join(obsidianDir, name);
+    if (!existsSync(path)) writeFileSync(path, JSON.stringify(settings, null, 2), 'utf-8');
+  }
 }
 
 /**

@@ -81,7 +81,9 @@ export function parseGitHubWebhook(
     }
 
     const event = headers['x-github-event'] ?? headers['X-GitHub-Event'] ?? '';
-    const data = (typeof body === 'string' ? JSON.parse(body) : body) as Record<string, unknown>;
+    let data = (typeof body === 'string' ? JSON.parse(body) : body) as Record<string, unknown>;
+    // A form-encoded delivery carries the JSON in a single `payload` field
+    if (typeof data['payload'] === 'string') data = JSON.parse(data['payload']) as Record<string, unknown>;
 
     if (event === 'push') {
       const push = data as unknown as GitHubPushPayload;
@@ -156,7 +158,10 @@ export function parseGitHubWebhook(
 
 interface SlackEventCallback {
   type: 'event_callback';
-  event?: { type?: string; text?: string; user?: string; channel?: string; ts?: string };
+  event?: {
+    type?: string; text?: string; user?: string; channel?: string; ts?: string;
+    message?: { text?: string; user?: string }; // message_changed: the edited message
+  };
   team_id?: string;
 }
 
@@ -215,10 +220,10 @@ export function parseSlackWebhook(
         provider: 'slack',
         event: `event.${evt.type ?? 'unknown'}`,
         title: `Slack ${evt.type ?? 'event'} in ${evt.channel ?? 'unknown'}`,
-        content: evt.text ?? '',
+        content: evt.text ?? evt.message?.text ?? '',
         metadata: {
           eventType: String(evt.type ?? ''),
-          user: String(evt.user ?? ''),
+          user: String(evt.user ?? evt.message?.user ?? ''),
           channel: String(evt.channel ?? ''),
           ts: String(evt.ts ?? ''),
           team: String(ecb.team_id ?? ''),

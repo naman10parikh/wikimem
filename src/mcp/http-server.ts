@@ -5,7 +5,7 @@
  * - Dispatches JSON-RPC 2.0 to the same toolset as `wikimem mcp` stdio.
  * - Supports optional SSE streaming for long tool calls: if the client
  *   accepts `text/event-stream`, we flush an initial `progress` event and
- *   send the final `result` event with the JSON-RPC response payload.
+ *   send the JSON-RPC response as a `message` event, the only name MCP clients read.
  *
  * Register via `registerMcpHttpRoutes(app, { vaultRoot, port })`.
  */
@@ -39,13 +39,16 @@ const WRITE_TOOLS = new Set<string>([
   'wikimem_ingest',
   'wikimem_ingest_url',
   'wikimem_scrape',
-  'wikimem_connectors',
-  'wikimem_connect',
   'wikimem_sync',
   'wikimem_improve',
+  // Writes nothing, but reads the connected account (mail subjects, file names), not the wiki.
+  'wikimem_preview',
 ]);
 
 const ADMIN_TOOLS = new Set<string>([
+  // The consent page promises that only `admin` manages connectors.
+  'wikimem_connectors',
+  'wikimem_connect',
   'wikimem_run_observer',
   'wikimem_lint',
 ]);
@@ -98,6 +101,9 @@ function scopeIncludes(scope: string, needle: string): boolean {
 function requiredScopeFor(toolName: string, args?: Record<string, unknown>): string {
   // wikimem_ask only reads, unless it is asked to save the answer as a page.
   if (toolName === 'wikimem_ask' && args?.['fileBack'] === true) return 'write:wiki';
+  // Without a page, wikimem_observe is a full observer run: it saves a report and commits the vault.
+  const page = args?.['page'];
+  if (toolName === 'wikimem_observe' && (typeof page !== 'string' || !page.trim())) return 'admin';
   if (ADMIN_TOOLS.has(toolName)) return 'admin';
   if (WRITE_TOOLS.has(toolName)) return 'write:wiki';
   return 'read:wiki';
@@ -152,6 +158,12 @@ export function registerMcpHttpRoutes(app: Express, opts: McpHttpOptions): void 
   app.get(MCP_PATH, (req, res) => {
     applyCorsHeaders(res);
     const issuer = computeIssuer(req, port);
+    if (authorize(req, vaultRoot, resolveCanonicalResource(issuer)).ok) {
+      // The token is good; there is just no GET stream here. MCP asks for 405, not a failed sign-in.
+      res.setHeader('Allow', 'POST');
+      res.status(405).json({ error: 'method_not_allowed', error_description: 'Use POST for MCP requests.' });
+      return;
+    }
     sendUnauthorized(res, issuer, 'Authorization required to access MCP endpoint.');
   });
 
@@ -192,20 +204,24 @@ export function registerMcpHttpRoutes(app: Express, opts: McpHttpOptions): void 
     }
 
     const acceptHeader = (req.get('accept') ?? '').toLowerCase();
-    const wantsSse = acceptHeader.includes('text/event-stream');
+    // A notification (no id) gets no reply, so it never opens a stream.
+    const wantsSse = acceptHeader.includes('text/event-stream') && rpc.id !== null;
+
+    if (wantsSse) {
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Connection', 'keep-alive');
+      res.flushHeaders?.();
+      // Send a progress frame before the tool runs so a long call is not silent.
+      res.write(`event: progress\ndata: ${JSON.stringify({ status: 'starting', method: rpc.method })}\n\n`);
+    }
 
     try {
       const response = await dispatchJsonRpc(rpc, vaultRoot);
 
       if (wantsSse) {
-        res.setHeader('Content-Type', 'text/event-stream');
-        res.setHeader('Cache-Control', 'no-cache');
-        res.setHeader('Connection', 'keep-alive');
-        res.flushHeaders?.();
-        // Send a progress frame up front so the client's SSE parser wakes up.
-        res.write(`event: progress\ndata: ${JSON.stringify({ status: 'starting', method: rpc.method })}\n\n`);
         const payload = response ?? { jsonrpc: '2.0', id: rpc.id, result: {} };
-        res.write(`event: result\ndata: ${JSON.stringify(payload)}\n\n`);
+        res.write(`event: message\ndata: ${JSON.stringify(payload)}\n\n`);
         res.end();
         return;
       }
@@ -219,6 +235,11 @@ export function registerMcpHttpRoutes(app: Express, opts: McpHttpOptions): void 
       res.status(200).json(response);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      if (res.headersSent) {
+        const payload = { jsonrpc: '2.0', id: rpc.id, error: { code: -32603, message: `Internal error: ${message}` } };
+        res.end(`event: message\ndata: ${JSON.stringify(payload)}\n\n`);
+        return;
+      }
       res.status(500).json({
         jsonrpc: '2.0',
         id: rpc.id,

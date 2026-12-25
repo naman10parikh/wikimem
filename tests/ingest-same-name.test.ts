@@ -1,50 +1,48 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ingestSource } from '../src/core/ingest.js';
-import { getVaultConfig } from '../src/core/vault.js';
-import type { LLMProvider } from '../src/providers/types.js';
+import { isAlreadyIngested } from '../src/core/ingest.js';
 
-describe('ingest of files with the same name', () => {
+describe('isAlreadyIngested with one name in two folders', () => {
   let root: string;
+  let logPath: string;
+  let first: string;
 
-  // A temporary folder outside this repository: ingest commits when its vault is inside a git repository
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'wikimem-same-name-'));
-    for (const dir of ['wiki', 'raw', 'docs/a', 'docs/b']) mkdirSync(join(root, dir), { recursive: true });
+    for (const dir of ['a', 'b', 'copy', 'wiki', join('raw', '2026-01-05')]) {
+      mkdirSync(join(root, dir), { recursive: true });
+    }
+    first = join(root, 'a', 'README.md');
+    writeFileSync(first, 'About project A');
+    logPath = join(root, 'wiki', 'log.md');
+    writeFileSync(
+      logPath,
+      `# Wiki Log\n\n## [2026-01-05 10:00] ingest | README\n\nProcessed ${first}. Created/updated 2 pages.\n`,
+    );
   });
 
   afterEach(() => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  it('keeps both originals in raw/', { timeout: 15000 }, async () => {
-    const provider: LLMProvider = {
-      name: 'stub',
-      async chat() {
-        return {
-          content: '```page\nTITLE: Tides\nCATEGORY: concepts\nTAGS: sea\nSUMMARY: How tides work\n---\nThe moon pulls the sea.\n```',
-          model: 'stub',
-          tokensUsed: { input: 0, output: 0 },
-        };
-      },
-      async isAvailable() {
-        return true;
-      },
-    };
-    const config = getVaultConfig(root);
-    const sourceA = join(root, 'docs', 'a', 'README.md');
-    const sourceB = join(root, 'docs', 'b', 'README.md');
-    writeFileSync(sourceA, 'Alpha project: a parser for old maps.', 'utf-8');
-    writeFileSync(sourceB, 'Beta service, which sends weather reports by post.', 'utf-8');
+  it('skips the ingested file and its copy, not another file with the same name', () => {
+    const second = join(root, 'b', 'README.md');
+    const copy = join(root, 'copy', 'README.md');
+    writeFileSync(second, 'About project B');
+    writeFileSync(copy, 'About project A');
 
-    const first = await ingestSource(sourceA, config, provider, { verbose: false });
-    const second = await ingestSource(sourceB, config, provider, { verbose: false });
+    expect(isAlreadyIngested(logPath, first)).toBe(true);
+    expect(isAlreadyIngested(logPath, copy)).toBe(true);
+    expect(isAlreadyIngested(logPath, second)).toBe(false);
+  });
 
-    expect(first.rejected).toBeFalsy();
-    expect(second.rejected).toBeFalsy();
-    expect(readFileSync(first.rawPath, 'utf-8')).toBe('Alpha project: a parser for old maps.');
-    expect(readFileSync(second.rawPath, 'utf-8')).toBe('Beta service, which sends weather reports by post.');
+  it('still skips the copy saved in raw/ after the original is edited', () => {
+    const saved = join(root, 'raw', '2026-01-05', 'README.md');
+    writeFileSync(saved, 'About project A');
+    writeFileSync(first, 'About project A, second edition');
+
+    expect(isAlreadyIngested(logPath, saved)).toBe(true);
   });
 });

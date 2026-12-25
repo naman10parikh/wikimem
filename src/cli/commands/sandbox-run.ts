@@ -1,11 +1,18 @@
 import { Command } from 'commander';
 import chalk from 'chalk';
 import ora from 'ora';
+import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { existsSync } from 'node:fs';
 import { getVaultConfig } from '../../core/vault.js';
 import { loadConfig } from '../../core/config.js';
 import { scrapeUrlInSandbox, type SandboxScrapeTarget } from '../../core/sandbox-scrape.js';
+
+/** Host and path to read, plus a hash of the whole URL, so two pages of one site never share a raw/ file. */
+function targetName(url: string): string {
+  const readable = (url.replace(/^https?:\/\//, '').split(/[?#]/)[0] ?? '').slice(0, 80);
+  return `${readable} ${createHash('sha256').update(url).digest('hex').slice(0, 8)}`;
+}
 
 interface SandboxRunOptions {
   vault?: string;
@@ -38,7 +45,7 @@ export function registerSandboxRunCommand(program: Command): void {
       // Build the target list: explicit --url, or a named source from config.
       const targets: SandboxScrapeTarget[] = [];
       if (options.url) {
-        targets.push({ name: options.url.replace(/^https?:\/\//, '').split('/')[0] ?? 'source', url: options.url });
+        targets.push({ name: targetName(options.url), url: options.url });
       } else if (options.source) {
         const userConfig = loadConfig(config.configPath);
         const match = (userConfig.sources ?? []).find((s) => s.name === options.source);
@@ -55,6 +62,9 @@ export function registerSandboxRunCommand(program: Command): void {
       const spinner = ora('Booting E2B sandbox and scraping...').start();
       try {
         const result = await scrapeUrlInSandbox(config, targets);
+        if (result.filesDeposited === 0) {
+          throw new Error('No file was saved: the fetch failed or the page had no text.');
+        }
         spinner.succeed(
           chalk.green(`Sandbox ${result.sandboxId} → ${result.filesDeposited} file(s) deposited`),
         );

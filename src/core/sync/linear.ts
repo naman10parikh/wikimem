@@ -45,6 +45,7 @@ interface LinearProjectNode {
   progress: number;
   startDate: string | null;
   targetDate: string | null;
+  updatedAt: string;
   lead: { name: string } | null;
   url: string;
 }
@@ -62,7 +63,12 @@ function buildIssuesQuery(opts: LinearSyncOptions): string {
     ? ''
     : 'state: { type: { nin: ["completed", "canceled"] } }';
   const teamFilter = opts.teamId ? `team: { id: { eq: "${opts.teamId}" } }` : '';
-  const filters = [teamFilter, completedFilter].filter(Boolean).join(', ');
+  // Linear must do the search: a filter after the fetch only sees the newest issues
+  const text = opts.filters?.query ? JSON.stringify(opts.filters.query) : '';
+  const queryFilter = text
+    ? `or: [{ title: { containsIgnoreCase: ${text} } }, { description: { containsIgnoreCase: ${text} } }]`
+    : '';
+  const filters = [teamFilter, completedFilter, queryFilter].filter(Boolean).join(', ');
   const filterArg = filters ? `, filter: { ${filters} }` : '';
 
   return `query { issues(first: ${limit}, orderBy: updatedAt${filterArg}) {
@@ -72,13 +78,14 @@ function buildIssuesQuery(opts: LinearSyncOptions): string {
 }
 
 const PROJECTS_QUERY = `query { projects(first: 20, filter: { state: { eq: "started" } }) {
-  nodes { id name description state progress startDate targetDate lead { name } url }
+  nodes { id name description state progress startDate targetDate updatedAt lead { name } url }
 } }`;
 
 async function gql<T>(token: string, query: string): Promise<GraphQLResponse<T>> {
   const res = await fetch(LINEAR_API, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    // Linear takes a personal API key as it is; only OAuth tokens get the Bearer prefix
+    headers: { 'Content-Type': 'application/json', Authorization: token.startsWith('lin_api_') ? token : `Bearer ${token}` },
     body: JSON.stringify({ query }),
   });
   if (!res.ok) throw new Error(`Linear API ${res.status}: ${res.statusText}`);
@@ -90,9 +97,11 @@ function slugify(text: string): string {
 }
 
 function fm(fields: Record<string, string | number | string[]>): string {
+  // YAML writes a quote inside a single-quoted string twice
+  const quote = (s: string): string => `'${s.replace(/'/g, "''")}'`;
   const lines = Object.entries(fields).map(([k, v]) => {
-    if (Array.isArray(v)) return `${k}: [${v.map((s) => `'${s}'`).join(', ')}]`;
-    return typeof v === 'number' ? `${k}: ${v}` : `${k}: '${v}'`;
+    if (Array.isArray(v)) return `${k}: [${v.map(quote).join(', ')}]`;
+    return typeof v === 'number' ? `${k}: ${v}` : `${k}: ${quote(v)}`;
   });
   return ['---', ...lines, '---'].join('\n');
 }
@@ -131,6 +140,21 @@ function ensureDir(dir: string): void {
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 }
 
+/** Started projects that pass the filters, up to what maxItems leaves after the issues */
+async function fetchProjects(options: LinearSyncOptions, issueCount: number): Promise<{ projects: LinearProjectNode[]; projectErrors: string[] }> {
+  const filters = options.filters ?? {};
+  const room = filters.maxItems ? Math.max(0, filters.maxItems - issueCount) : Infinity;
+  if (room === 0) return { projects: [], projectErrors: [] };
+
+  const res = await gql<{ projects: { nodes: LinearProjectNode[] } }>(options.token, PROJECTS_QUERY);
+  const q = (filters.query ?? '').toLowerCase();
+  const projects = (res.data?.projects.nodes ?? [])
+    .filter((p) => isAfterSince(p.updatedAt, filters.since))
+    .filter((p) => `${p.name} ${p.description ?? ''}`.toLowerCase().includes(q))
+    .slice(0, room);
+  return { projects, projectErrors: (res.errors ?? []).map((e) => `Projects: ${e.message}`) };
+}
+
 /** Preview what Linear data would be synced with the given filters */
 export async function previewLinear(options: LinearSyncOptions): Promise<SyncPreviewResult> {
   const errors: string[] = [];
@@ -163,6 +187,23 @@ export async function previewLinear(options: LinearSyncOptions): Promise<SyncPre
         assignee: issue.assignee?.name ?? 'unassigned',
       },
     }));
+
+    try {
+      const { projects, projectErrors } = await fetchProjects(options, items.length);
+      errors.push(...projectErrors);
+      for (const project of projects) {
+        items.push({
+          id: project.id,
+          title: project.name,
+          date: project.updatedAt,
+          type: 'project',
+          sizeEstimate: (project.description?.length ?? 0) + 500,
+          meta: { state: project.state, lead: project.lead?.name ?? 'unassigned' },
+        });
+      }
+    } catch (err: unknown) {
+      errors.push(`Projects fetch failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
 
     const totalChars = items.reduce((sum, i) => sum + i.sizeEstimate, 0);
     const tokens = estimateTokens(totalChars, items.length);
@@ -221,9 +262,9 @@ export async function syncLinear(options: LinearSyncOptions): Promise<PlatformSy
 
   // Sync projects
   try {
-    const res = await gql<{ projects: { nodes: LinearProjectNode[] } }>(options.token, PROJECTS_QUERY);
-    if (res.errors?.length) errors.push(...res.errors.map((e) => `Projects: ${e.message}`));
-    for (const project of res.data?.projects.nodes ?? []) {
+    const { projects, projectErrors } = await fetchProjects(options, filesWritten);
+    errors.push(...projectErrors);
+    for (const project of projects) {
       writeFileSync(join(outDir, `linear-project-${slugify(project.name)}-${project.id}.md`), projectToMarkdown(project), 'utf-8');
       filesWritten++;
     }

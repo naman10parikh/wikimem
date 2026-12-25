@@ -64,6 +64,7 @@ async function extractWithSheetJS(filePath: string): Promise<{ content: string; 
     cellDates: true,
     cellStyles: true,
     cellNF: true,
+    dateNF: 'yyyy-mm-dd', // Excel's default short date depends on the locale; SheetJS would write 4/3/24
   });
 
   const sections: string[] = [];
@@ -88,7 +89,7 @@ async function extractWithSheetJS(filePath: string): Promise<{ content: string; 
     // Convert sheet to array of arrays (formula results rendered, not formula text)
     const data = XLSX.utils.sheet_to_json<string[]>(sheet, {
       header: 1,
-      rawNumbers: false,
+      raw: false, // formatted text; rawNumbers leaves dates as Date objects
       defval: '',
     });
     if (data.length === 0) continue;
@@ -220,7 +221,8 @@ function buildEnhancedTable(
 
   if (rows.length === 0) return '';
 
-  const maxCols = Math.max(...rows.map((row) => (Array.isArray(row) ? row.length : 0)));
+  // Not Math.max(...rows): a large sheet has more rows than a call can take arguments
+  const maxCols = rows.reduce((max, row) => Math.max(max, Array.isArray(row) ? row.length : 0), 0);
   if (maxCols === 0) return '';
 
   const lines: string[] = [];

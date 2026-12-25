@@ -3,7 +3,7 @@ import chalk from 'chalk';
 import { exec } from 'node:child_process';
 import { resolve } from 'node:path';
 import { existsSync } from 'node:fs';
-import { getVaultConfig, slugify } from '../../core/vault.js';
+import { getVaultConfig } from '../../core/vault.js';
 
 interface OpenOptions {
   vault?: string;
@@ -26,8 +26,8 @@ export function registerOpenCommand(program: Command): void {
       }
 
       const port = options.port ?? '3141';
-      const slug = slugify(page);
-      const url = `http://localhost:${port}/page/${slug}`;
+      // The server finds a page by title or file name, so send what the user typed
+      const url = `http://localhost:${port}/page/${encodeURIComponent(page)}`;
 
       console.log(chalk.blue(`Opening ${chalk.bold(page)} → ${chalk.underline(url)}`));
 

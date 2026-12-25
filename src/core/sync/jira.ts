@@ -64,13 +64,14 @@ interface JiraAdfNode {
   type: string;
   text?: string;
   content?: JiraAdfNode[];
+  attrs?: { level?: number; text?: string; shortName?: string; url?: string };
+  marks?: Array<{ type: string; attrs?: { href?: string } }>;
 }
 
 interface JiraSearchResponse {
   issues: JiraIssue[];
-  total: number;
-  maxResults: number;
-  startAt: number;
+  /** Missing on the last page */
+  nextPageToken?: string;
 }
 
 const ATLASSIAN_AUTH_API = 'https://api.atlassian.com/oauth/token/accessible-resources';
@@ -99,6 +100,22 @@ async function resolveCloudId(token: string): Promise<string> {
     throw new Error('No accessible Jira sites found for this token.');
   }
   return resources[0]!.id;
+}
+
+/** Fetch up to maxResults issues. Jira may return fewer per page than asked, so follow nextPageToken. */
+async function searchIssues(cloudId: string, token: string, jql: string, fields: string, maxResults: number): Promise<JiraIssue[]> {
+  const issues: JiraIssue[] = [];
+  let pageToken: string | undefined;
+  do {
+    const pageParam: string = pageToken ? `&nextPageToken=${encodeURIComponent(pageToken)}` : '';
+    const pageSize = Math.min(maxResults - issues.length, 100);
+    const url: string = `${jiraApi(cloudId)}/search/jql?jql=${encodeURIComponent(jql)}&maxResults=${pageSize}&fields=${fields}${pageParam}`;
+    const page: JiraSearchResponse = await atlassianFetch<JiraSearchResponse>(url, token);
+    issues.push(...page.issues);
+    // An empty page or a repeated token would loop forever
+    pageToken = page.issues.length > 0 && page.nextPageToken !== pageToken ? page.nextPageToken : undefined;
+  } while (pageToken && issues.length < maxResults);
+  return issues.slice(0, maxResults);
 }
 
 /** Flatten Atlassian Document Format (ADF) into plain markdown text. */
@@ -131,8 +148,19 @@ function adfToMarkdown(node: JiraAdfNode | null): string {
             .join('\n') + '\n';
         case 'hardBreak':
           return '\n';
-        case 'text':
-          return child.text ?? '';
+        case 'mention':
+        case 'emoji':
+          return child.attrs?.text ?? child.attrs?.shortName ?? '';
+        case 'inlineCard':
+          return child.attrs?.url ?? '';
+        case 'blockCard':
+        case 'embedCard':
+          return child.attrs?.url ? `${child.attrs.url}\n` : '';
+        case 'text': {
+          const text = child.text ?? '';
+          const href = child.marks?.find((m) => m.type === 'link')?.attrs?.href;
+          return href && href !== text ? `[${text}](${href})` : text;
+        }
         default:
           return adfToMarkdown(child);
       }
@@ -145,9 +173,11 @@ function slugify(text: string): string {
 }
 
 function fm(fields: Record<string, string | number | string[]>): string {
+  // YAML writes a quote inside a single-quoted string twice
+  const quote = (s: string): string => `'${s.replace(/'/g, "''")}'`;
   const lines = Object.entries(fields).map(([k, v]) => {
-    if (Array.isArray(v)) return `${k}: [${v.map((s) => `'${s}'`).join(', ')}]`;
-    return typeof v === 'number' ? `${k}: ${v}` : `${k}: '${v}'`;
+    if (Array.isArray(v)) return `${k}: [${v.map(quote).join(', ')}]`;
+    return typeof v === 'number' ? `${k}: ${v}` : `${k}: ${quote(v)}`;
   });
   return ['---', ...lines, '---'].join('\n');
 }
@@ -256,10 +286,9 @@ export async function previewJira(options: JiraSyncOptions): Promise<SyncPreview
   const jql = buildJql(options);
 
   try {
-    const searchUrl = `${jiraApi(cloudId)}/search?jql=${encodeURIComponent(jql)}&maxResults=${maxResults}&fields=summary,status,issuetype,priority,assignee,created,updated,project`;
-    const searchResult = await atlassianFetch<JiraSearchResponse>(searchUrl, options.token);
+    const issues = await searchIssues(cloudId, options.token, jql, 'summary,status,issuetype,priority,assignee,created,updated,project', maxResults);
 
-    const items: PreviewItem[] = searchResult.issues.map((issue) => ({
+    const items: PreviewItem[] = issues.map((issue) => ({
       id: issue.key,
       title: `[${issue.key}] ${issue.fields.summary}`,
       date: issue.fields.updated,
@@ -278,7 +307,7 @@ export async function previewJira(options: JiraSyncOptions): Promise<SyncPreview
 
     return {
       provider: 'jira',
-      totalItems: searchResult.total,
+      totalItems: items.length, // Jira no longer returns a total
       items,
       estimatedTokens: tokens,
       costEstimate: formatCostEstimate(tokens),
@@ -320,10 +349,9 @@ export async function syncJira(options: JiraSyncOptions): Promise<PlatformSyncRe
   const jql = buildJql(options);
 
   try {
-    const searchUrl = `${jiraApi(cloudId)}/search?jql=${encodeURIComponent(jql)}&maxResults=${maxResults}&fields=summary,status,issuetype,priority,assignee,reporter,labels,description,comment,created,updated,project`;
-    const searchResult = await atlassianFetch<JiraSearchResponse>(searchUrl, options.token);
+    const issues = await searchIssues(cloudId, options.token, jql, 'summary,status,issuetype,priority,assignee,reporter,labels,description,comment,created,updated,project', maxResults);
 
-    for (const issue of searchResult.issues) {
+    for (const issue of issues) {
       const filename = `jira-${issue.key.toLowerCase()}-${slugify(issue.fields.summary)}.md`;
       writeFileSync(join(outDir, filename), issueToMarkdown(issue), 'utf-8');
       filesWritten++;
