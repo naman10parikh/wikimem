@@ -200,21 +200,32 @@ export function extractWikilinks(content: string): string[] {
   return [...new Set(links)];
 }
 
-/** The page a wikilink names, without its |alias or #heading (Obsidian's rules); '' for [[#heading]] on the same page. */
+/**
+ * The page a wikilink names, without its |alias or #heading (Obsidian's rules); '' for [[#heading]] on the same page.
+ * Inside a Markdown table the alias bar is written \|.
+ */
 export function wikilinkTarget(link: string): string {
-  return (link.split('|')[0] ?? '').split('#')[0]!.trim();
+  return (link.split(/\\?\|/)[0] ?? '').split('#')[0]!.trim();
 }
 
 export function getVaultStats(config: VaultConfig): VaultStats {
   const pages = listWikiPages(config.wikiDir);
   let totalWords = 0;
   let totalLinks = 0;
+  let lastModifiedMs = 0;
   const allLinked = new Set<string>();
   const pageTitleMap = new Map<string, string>(); // path -> frontmatter title
 
   for (const pagePath of pages) {
-    const page = readWikiPage(pagePath);
+    let page: WikiPage;
+    try {
+      page = readWikiPage(pagePath);
+    } catch {
+      continue; // broken YAML in one page must not hide the stats of all the others
+    }
     totalWords += page.wordCount;
+    // log.md also grows when someone only asks a question, so it does not count as an update
+    if (pagePath !== config.logPath) lastModifiedMs = Math.max(lastModifiedMs, statSync(pagePath).mtimeMs);
     totalLinks += page.wikilinks.length;
     pageTitleMap.set(pagePath, page.title);
     for (const link of page.wikilinks) {
@@ -242,11 +253,24 @@ export function getVaultStats(config: VaultConfig): VaultStats {
     sourceCount: rawFiles,
     wikilinks: totalLinks,
     orphanPages: orphans.length,
-    lastUpdated: new Date().toISOString().split('T')[0] ?? '',
+    lastUpdated: lastModifiedMs > 0 ? new Date(lastModifiedMs).toISOString().split('T')[0] ?? '' : '',
   };
 }
 
 export function slugify(text: string): string {
+  // A non-Latin title keeps its letters: dropping them gives different pages the same file name
+  if (/[^\P{L}\p{Script=Latin}]/u.test(text)) {
+    const slug = text
+      .normalize('NFC')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{M}\p{N}]+/gu, '-');
+    // A file name holds 255 bytes and these letters take up to 4 each. A letter cut in half decodes as U+FFFD
+    return Buffer.from(slug)
+      .subarray(0, 200)
+      .toString('utf-8')
+      .replace(/\uFFFD+$/, '')
+      .replace(/^-|-$/g, '');
+  }
   return text
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')

@@ -309,15 +309,14 @@ export async function syncGitHub(options: GitHubSyncOptions): Promise<PlatformSy
     // Issues
     if (repo.open_issues_count > 0) {
       const { data: issues, error: issueErr } = await ghFetch<GitHubIssue[]>(
-        `/repos/${repo.full_name}/issues?state=open&per_page=${maxIssues}&sort=updated`,
+        `/repos/${repo.full_name}/issues?state=open&per_page=100&sort=updated`,
         options.token,
       );
       if (issueErr) { errors.push(issueErr); }
       if (issues) {
         const issueDir = join(repoDir, 'issues');
-        for (const issue of issues) {
-          // The issues endpoint includes PRs; skip them
-          if ('pull_request' in issue) continue;
+        // The issues endpoint includes PRs; drop them before counting up to maxIssues
+        for (const issue of issues.filter((i) => !('pull_request' in i)).slice(0, maxIssues)) {
           writeMarkdown(issueDir, `issue-${issue.number}.md`, buildIssuePage(repo.full_name, issue));
           filesWritten++;
         }

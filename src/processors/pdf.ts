@@ -25,7 +25,8 @@ export async function processPdf(filePath: string): Promise<PdfResult> {
     const pdfParseModule = await import('pdf-parse/lib/pdf-parse.js');
     const pdfParse = (pdfParseModule.default ?? pdfParseModule) as (buf: Buffer) => Promise<{ text: string; numpages: number; info: Record<string, unknown> }>;
     const data = await pdfParse(buffer);
-    const content = data.text.trim();
+    // A scanned PDF parses without an error but holds no text
+    const content = data.text.trim() || '[No text found — PDF may be scanned/image-only]';
 
     return {
       title,

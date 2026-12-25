@@ -1,0 +1,46 @@
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+
+// Stand in for the CLI: an ingest that takes a moment
+vi.mock('node:child_process', async (importOriginal) => {
+  const original = await importOriginal<typeof import('node:child_process')>();
+  const spawn = () => {
+    const proc = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+    setTimeout(() => proc.emit('close', 0), 100);
+    return proc;
+  };
+  return { ...original, spawn, default: { ...original, spawn } };
+});
+
+import { startMcpServer } from '../src/mcp-server.js';
+
+describe('stdio MCP server when stdin closes', () => {
+  const realStdin = Object.getOwnPropertyDescriptor(process, 'stdin')!;
+
+  afterEach(() => {
+    Object.defineProperty(process, 'stdin', realStdin);
+    vi.restoreAllMocks();
+  });
+
+  it('answers a running request before it exits', async () => {
+    const stdin = new PassThrough();
+    Object.defineProperty(process, 'stdin', { value: stdin, configurable: true });
+    const events: string[] = [];
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      if (String(chunk).includes('"id":7')) events.push('reply');
+      return true;
+    });
+    vi.spyOn(process, 'exit').mockImplementation((() => { events.push('exit'); }) as never);
+
+    await startMcpServer(process.cwd());
+    stdin.end(`${JSON.stringify({
+      jsonrpc: '2.0', id: 7, method: 'tools/call',
+      params: { name: 'wikimem_ingest', arguments: { source: 'notes.md' } },
+    })}\n`);
+
+    await vi.waitFor(() => expect(events).toContain('exit'), { timeout: 3000 });
+    expect(events).toEqual(['reply', 'exit']);
+  });
+});

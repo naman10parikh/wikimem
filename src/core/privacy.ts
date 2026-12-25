@@ -14,6 +14,8 @@ const GITIGNORE_BLOCK = `# wikimem — privacy protection
 # Only wiki/ and AGENTS.md are safe to commit.
 .wikimem/tokens.json
 .wikimem/api-keys.json
+.wikimem/mcp-client-tokens.json
+.wikimem/oauth-secret
 .wikimem/observer-experiment-log.json
 raw/
 config.yaml
@@ -40,6 +42,8 @@ config.yaml
 const REQUIRED_ENTRIES = [
   '.wikimem/tokens.json',
   '.wikimem/api-keys.json',
+  '.wikimem/mcp-client-tokens.json',
+  '.wikimem/oauth-secret',
   'raw/',
   'config.yaml',
 ];
@@ -165,10 +169,12 @@ import { rmSync, readdirSync } from 'node:fs';
  * Permanently delete all vault data: wiki pages, raw files, tokens,
  * api-keys, observer logs, history, and the AGENTS.md schema.
  *
- * Returns a list of paths that were deleted.
+ * Returns a list of paths that were deleted. Throws, after trying every path,
+ * when some of the data is still on disk.
  */
 export function deleteAllVaultData(vaultRoot: string): string[] {
   const deleted: string[] = [];
+  const failed = new Set<string>();
 
   const targets = [
     join(vaultRoot, 'raw'),
@@ -177,6 +183,7 @@ export function deleteAllVaultData(vaultRoot: string): string[] {
     join(vaultRoot, '.wikimem', 'api-keys.json'),
     join(vaultRoot, '.wikimem', 'observer-experiment-log.json'),
     join(vaultRoot, '.wikimem', 'privacy-accepted.json'),
+    join(vaultRoot, '.wikimem-manifest.json'), // or a later sync would skip every file as already taken in
     join(vaultRoot, 'AGENTS.md'),
     join(vaultRoot, 'config.yaml'),
   ];
@@ -199,8 +206,14 @@ export function deleteAllVaultData(vaultRoot: string): string[] {
       try {
         rmSync(target, { recursive: true, force: true });
         deleted.push(target);
-      } catch { /* non-fatal */ }
+      } catch {
+        failed.add(target); // Go on with the rest, then report it
+      }
     }
+  }
+
+  if (failed.size > 0) {
+    throw new Error(`Could not delete everything. Still on disk: ${[...failed].join(', ')}`);
   }
 
   return deleted;

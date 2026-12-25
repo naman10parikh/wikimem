@@ -18,7 +18,7 @@
  * the cost of loading it unless a sandbox run is requested.
  */
 
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { VaultConfig } from './vault.js';
 import { slugify } from './vault.js';
@@ -53,7 +53,7 @@ export interface SandboxScrapeResult {
 const IN_SANDBOX_SCRAPER = String.raw`
 const targets = JSON.parse(process.argv[2] || '[]');
 function stripHtml(html) {
-  let t = html;
+  let t = html.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
   t = t.replace(/<(script|style|noscript)[^>]*>[\s\S]*?<\/\1>/gi, '');
   t = t.replace(/<\/?(br|p|div|li|h[1-6]|tr|blockquote)[^>]*>/gi, '\n');
   t = t.replace(/<[^>]*>/g, '');
@@ -83,7 +83,7 @@ function stripHtml(html) {
  * Boot an E2B sandbox, fetch + clean each target's untrusted remote content
  * inside it, and write the cleaned markdown into the vault's raw/<date>/ dir.
  *
- * @throws if E2B_API_KEY is missing or the sandbox cannot boot.
+ * @throws if E2B_API_KEY is missing, the sandbox cannot boot, or no target gave any text.
  */
 export async function scrapeUrlInSandbox(
   config: VaultConfig,
@@ -128,8 +128,14 @@ export async function scrapeUrlInSandbox(
     for (const item of parsed) {
       if (!item.ok || !item.text) continue;
       const target = targets.find((t) => t.name === item.name);
-      const content = `# ${item.name}\n\nSource: ${target?.url ?? ''}\n\n${item.text}`;
-      const file = `${slugify(item.name)}.md`;
+      const header = `# ${item.name}\n\nSource: ${target?.url ?? ''}\n\n`;
+      const content = `${header}${item.text}`;
+      const slug = slugify(item.name) || 'source';
+      let file = `${slug}.md`;
+      // Two pages of one site share a name; only the same URL may replace its own file
+      for (let n = 2; existsSync(join(dateDir, file)) && !readFileSync(join(dateDir, file), 'utf-8').startsWith(header); n++) {
+        file = `${slug}-${n}.md`;
+      }
       writeFileSync(join(dateDir, file), content, 'utf-8');
       entries.push({ name: item.name, bytes: Buffer.byteLength(content), file });
     }
@@ -139,6 +145,11 @@ export async function scrapeUrlInSandbox(
       `sandbox-run | ${entries.length} file(s) scraped in E2B sandbox ${sandboxId}`,
       entries.map((e) => `${e.name}: ${e.bytes} bytes`).join(', ') || 'No files scraped.',
     );
+
+    if (entries.length === 0) {
+      const reasons = parsed.map((p) => `${p.name}: ${p.error ?? (p.ok ? 'no text on the page' : `HTTP ${p.status}`)}`);
+      throw new Error(`Nothing was scraped. ${reasons.join('; ')}`);
+    }
 
     return { sandboxId, filesDeposited: entries.length, entries };
   } finally {

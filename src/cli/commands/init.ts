@@ -257,8 +257,8 @@ export function registerInitCommand(program: Command): void {
     .option('--from-folder <path>', 'Create vault from existing folder (scan + batch ingest)')
     .option('--from-repo <path-or-url>', 'Create vault from a GitHub repo (URL or local path)')
     .option('--max-file-size <mb>', `Skip files larger than this size in MB (default ${DEFAULT_MAX_FILE_SIZE_MB})`)
-    .option('--include <glob>', 'Glob filter for files to include (repeatable, comma-separated)')
-    .option('--exclude <glob>', 'Glob filter for files to exclude (repeatable, comma-separated)')
+    .option('--include <glob>', 'Glob filter for files to include (repeatable, comma-separated)', collectGlobs)
+    .option('--exclude <glob>', 'Glob filter for files to exclude (repeatable, comma-separated)', collectGlobs)
     .option('--keep-clone', 'Keep the temporary git clone after --from-repo completes')
     .action(async (directory: string | undefined, options: InitOptions) => {
       let root = directory ?? '.';
@@ -361,7 +361,15 @@ export function registerInitCommand(program: Command): void {
       }
 
       if (options.fromFolder) {
-        await initFromFolder(root, template, options.fromFolder, maxFileSize, options.provider);
+        await initFromFolder(
+          root,
+          template,
+          options.fromFolder,
+          maxFileSize,
+          options.provider,
+          parseGlobList(options.include),
+          parseGlobList(options.exclude),
+        );
         return;
       }
 
@@ -397,6 +405,11 @@ export function registerInitCommand(program: Command): void {
     });
 }
 
+/** Join a repeated option into one comma-separated list; commander alone keeps only the last value */
+function collectGlobs(value: string, previous: string | undefined): string {
+  return previous ? `${previous},${value}` : value;
+}
+
 function parseGlobList(input: string | undefined): string[] | undefined {
   if (!input) return undefined;
   const parts = input.split(',').map((s) => s.trim()).filter(Boolean);
@@ -409,6 +422,8 @@ async function initFromFolder(
   folderPath: string,
   maxFileSize: number,
   provider?: string,
+  include?: string[],
+  exclude?: string[],
 ): Promise<void> {
   const absFolder = resolve(folderPath);
   if (!existsSync(absFolder)) {
@@ -419,7 +434,10 @@ async function initFromFolder(
   console.log(chalk.blue(`Scanning ${absFolder}...`));
   const scan = scanFolder(absFolder, 10_000);
 
-  if (scan.files.length === 0) {
+  const predicate = buildGlobPredicate(include, exclude);
+  const files = scan.files.filter((f) => predicate(relative(absFolder, f)));
+
+  if (files.length === 0) {
     console.log(chalk.yellow('No supported files found in that folder.'));
     process.exit(1);
   }
@@ -431,7 +449,7 @@ async function initFromFolder(
   scaffoldVault(root, template, provider);
 
   const rawRoot = join(root, 'raw');
-  const copyResult = copyFilesIntoRaw(scan.files, absFolder, rawRoot, maxFileSize);
+  const copyResult = copyFilesIntoRaw(files, absFolder, rawRoot, maxFileSize);
   console.log(
     chalk.dim(
       `  Copied ${copyResult.copied.length} files into raw/, skipped ${copyResult.oversized.length} oversized, ${copyResult.unprocessable.length} unprocessable.`,
@@ -572,7 +590,10 @@ async function batchIngestCopies(
     console.log(chalk.green(`  scanned: ${total + (total - ingested - skipped - errors < 0 ? 0 : 0)}`));
     console.log(chalk.green(`  ingested: ${ingested}`));
     if (skipped > 0) console.log(chalk.yellow(`  skipped (duplicates): ${skipped}`));
-    if (errors > 0) console.log(chalk.red(`  errors: ${errors}`));
+    if (errors > 0) {
+      console.log(chalk.red(`  errors: ${errors}`));
+      process.exitCode = 1; // Not process.exit: --from-repo still has its clone to remove
+    }
     console.log();
     console.log(chalk.cyan('  wikimem serve') + chalk.dim('  — open the web UI'));
     console.log(chalk.cyan('  wikimem status') + chalk.dim(' — see vault statistics'));
@@ -613,6 +634,10 @@ async function initFromRepo(
     try {
       const cloneUrl = withGitHubToken(repoPath, process.env['GITHUB_TOKEN']);
       execFileSync('git', ['clone', '--depth', '1', cloneUrl, tmpDir], { stdio: 'pipe' });
+      if (cloneUrl !== repoPath) {
+        // git saves the clone URL in .git/config; do not leave the token there
+        execFileSync('git', ['-C', tmpDir, 'remote', 'set-url', 'origin', repoPath], { stdio: 'pipe' });
+      }
       localPath = tmpDir;
     } catch (err) {
       console.error(chalk.red('Failed to clone repository. Check URL and git access.'));
@@ -633,10 +658,15 @@ async function initFromRepo(
 
   console.log(chalk.blue(`Scanning repository at ${localPath}...`));
 
+  // Scan first: the vault may be made inside the repository, and its own files are not sources
+  const scan = scanFolder(localPath, 5000);
+  // With --force an AGENTS.md may already be there, and the next step replaces it with ours
+  const vaultAgentsMd = resolve(root, 'AGENTS.md');
+  scan.files = scan.files.filter((f) => f !== vaultAgentsMd);
+
   const effectiveTemplate = template === 'personal' ? 'codebase' : template;
   scaffoldVault(root, effectiveTemplate, repoOptions.provider);
 
-  const scan = scanFolder(localPath, 5000);
   console.log(chalk.green(`  ${formatScanSummary(scan.summary)}`));
 
   const predicate = buildGlobPredicate(repoOptions.include, repoOptions.exclude);
@@ -644,8 +674,9 @@ async function initFromRepo(
     const rel = relative(localPath, f);
     if (!predicate(rel)) return false;
     const baseName = basename(rel).toLowerCase();
-    const isReadmeAtRoot = rel === baseName && baseName.startsWith('readme');
-    const isRootMd = rel === baseName && baseName.endsWith('.md');
+    const isAtRoot = rel === basename(rel);
+    const isReadmeAtRoot = isAtRoot && baseName.startsWith('readme');
+    const isRootMd = isAtRoot && baseName.endsWith('.md');
     const isDocs = rel.startsWith('docs/') || rel.startsWith('docs\\');
     if (repoOptions.include && repoOptions.include.length > 0) return true;
     return isReadmeAtRoot || isRootMd || isDocs || baseName === 'license' || baseName === 'contributing.md';
@@ -655,7 +686,8 @@ async function initFromRepo(
     console.log(chalk.yellow('\nNo README/docs/*.md files matched filters — falling back to scanning root markdown only.'));
     filtered.push(...scan.files.filter((f) => {
       const rel = relative(localPath, f);
-      return !rel.includes('/') && rel.toLowerCase().endsWith('.md');
+      // The fallback widens --include, never --exclude
+      return !rel.includes('/') && rel.toLowerCase().endsWith('.md') && buildGlobPredicate(undefined, repoOptions.exclude)(rel);
     }));
   }
 

@@ -76,7 +76,7 @@ function extractText(part: GmailMessagePart, mimeType: string): string {
   if (part.parts) {
     for (const sub of part.parts) {
       const text = extractText(sub, mimeType);
-      if (text) return text;
+      if (text.trim()) return text;
     }
   }
   return '';
@@ -87,10 +87,12 @@ function extractBody(msg: GmailMessage): string {
   if (payload.body.data) return decode64(payload.body.data);
   if (payload.parts) {
     const plain = payload.parts.find((p) => p.mimeType === 'text/plain');
-    if (plain?.body.data) return decode64(plain.body.data);
+    // A blank plain part is a placeholder: the message is in the HTML part
+    const plainText = plain?.body.data ? decode64(plain.body.data) : '';
+    if (plainText.trim()) return plainText;
     for (const part of payload.parts) {
       const text = extractText(part, 'text/plain');
-      if (text) return text;
+      if (text.trim()) return text;
     }
     for (const part of payload.parts) {
       const html = extractText(part, 'text/html');
@@ -118,20 +120,26 @@ function todayStr(): string {
 }
 
 function errorHint(status: number, message: string): string {
+  if (status === 0) return `Request failed: ${message}`;
   if (status === 401) return 'Token expired — re-authenticate with Google OAuth';
   if (status === 429) return 'Rate limited — try again later';
   return `HTTP ${status}: ${message}`;
 }
 
 async function gmailFetch<T>(endpoint: string, token: string): Promise<FetchResult<T>> {
-  const res = await fetch(`${API}${endpoint}`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    return { ok: false, status: res.status, message: body };
+  try {
+    const res = await fetch(`${API}${endpoint}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      return { ok: false, status: res.status, message: body };
+    }
+    return { ok: true, data: (await res.json()) as T };
+  } catch (err: unknown) {
+    // No HTTP answer: report it like any other failed request, so one thread cannot end the whole sync
+    return { ok: false, status: 0, message: err instanceof Error ? err.message : String(err) };
   }
-  return { ok: true, data: (await res.json()) as T };
 }
 
 async function listThreads(

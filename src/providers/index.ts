@@ -100,7 +100,8 @@ function shouldIncludeInChain(id: ProviderChainId, config: ProviderChainConfig):
 }
 
 function createConcreteProvider(id: ProviderChainId, config: ProviderChainConfig): LLMProvider {
-  const model = config.model;
+  // The model belongs to the primary provider; a fallback does not have it and uses its own default
+  const model = id === config.primary ? config.model : undefined;
   if (id === 'claude') return new ClaudeProvider(model, resolveAnthropicKey(config));
   if (id === 'openai') return new OpenAIProvider(model, resolveOpenaiKey(config));
   return new OllamaProvider(model, resolveOllamaBaseUrl(config));
@@ -242,7 +243,13 @@ export function createProviderFromUserConfig(
 
   const block = userConfig.providers;
   if (block?.primary) {
-    const primary = normalizeProviderId(block.primary) ?? 'claude';
+    const primary = normalizeProviderId(block.primary);
+    if (!primary) {
+      // Never guess: falling back to Claude would send a local vault's text to a cloud API
+      throw new Error(
+        `Unknown providers.primary in config.yaml: "${block.primary}". Use claude, openai or ollama.`,
+      );
+    }
     const fallbackRaw =
       block.fallback === undefined ? (['openai', 'ollama'] as const) : block.fallback;
     const fallbackIds = fallbackRaw

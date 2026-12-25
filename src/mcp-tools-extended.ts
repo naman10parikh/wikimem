@@ -18,6 +18,11 @@ import type { VaultConfig } from './core/vault.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
+/** `wikimem ingest` exits with 0 when it turns a duplicate away, and prints this line only then. */
+function isRejectedDuplicate(output: string): boolean {
+  return output.includes('Use --force to override.');
+}
+
 // ─── wikimem_observe ──────────────────────────────────────────────────────
 
 export async function handleObserve(
@@ -204,11 +209,13 @@ export async function handleScrape(
   return {
     url,
     tags: Array.isArray(tags) ? tags : [],
-    success: result.success,
+    success: result.success && !isRejectedDuplicate(result.output),
     output: result.output.trim(),
-    message: result.success
-      ? `Successfully scraped and ingested: ${url}`
-      : `Scrape/ingest failed. See output for details.`,
+    message: isRejectedDuplicate(result.output)
+      ? `Not ingested: duplicate of content already in the vault. See output for details.`
+      : result.success
+        ? `Successfully scraped and ingested: ${url}`
+        : `Scrape/ingest failed. See output for details.`,
   };
 }
 
@@ -313,8 +320,11 @@ export async function handleConnectors(
       cm.updateStatus(connector.id, 'syncing');
 
       try {
+        // scanFiles returns no files for a missing folder, which would read as an empty but healthy one
+        if (!existsSync(connector.path)) throw new Error(`Path does not exist: ${connector.path}`);
         const files = await cm.scanFiles(connector);
         cm.updateStatus(connector.id, 'active', {
+          errorMessage: undefined,
           lastSyncAt: new Date().toISOString(),
           totalFiles: files.length,
         });
@@ -428,9 +438,11 @@ export async function handleConnect(
     throw { code: -32602, message: `Unknown provider "${p}". Supported: ${OAUTH_PROVIDERS.join(', ')}` };
   }
 
-  // Check if already connected
+  // Check if already connected. A token passed in replaces the stored one, which may have expired.
   const tokensPath = join(vaultRoot, '.wikimem', 'tokens.json');
-  if (existsSync(tokensPath)) {
+  const passed = args['credentials'] as { access_token?: unknown } | null | undefined;
+  const hasNewToken = typeof passed?.access_token === 'string' && passed.access_token.trim() !== '';
+  if (!hasNewToken && existsSync(tokensPath)) {
     const tokens = JSON.parse(readFileSync(tokensPath, 'utf-8')) as Record<string, { access_token?: string }>;
     const tokenKey = (p === 'gmail' || p === 'gdrive') ? 'google' : p;
     if (tokens[tokenKey]?.access_token) {
@@ -444,7 +456,9 @@ export async function handleConnect(
   }
 
   // Build the OAuth URL for the web UI flow
-  const oauthUrl = `http://localhost:3456/api/auth/${p}`;
+  // (3141 is the default port of `wikimem serve`; gmail and gdrive share the google sign-in)
+  const oauthProvider = (p === 'gmail' || p === 'gdrive') ? 'google' : p;
+  const oauthUrl = `http://localhost:3141/api/auth/start/${oauthProvider}`;
   const credentials = args['credentials'];
 
   // If credentials are passed directly (for automated setups), validate and store
@@ -452,8 +466,10 @@ export async function handleConnect(
     const creds = credentials as Record<string, unknown>;
     const accessToken = creds['access_token'];
     if (typeof accessToken === 'string' && accessToken.trim()) {
-      const { mkdirSync, writeFileSync } = await import('node:fs');
-      mkdirSync(join(vaultRoot, '.wikimem'), { recursive: true });
+      const { chmodSync, mkdirSync, writeFileSync } = await import('node:fs');
+      const { ensureVaultGitignore } = await import('./core/privacy.js');
+      ensureVaultGitignore(vaultRoot); // auto-commit runs `git add .`, so ignore the token file before it exists
+      mkdirSync(join(vaultRoot, '.wikimem'), { recursive: true, mode: 0o700 });
 
       const tokenKey = (p === 'gmail' || p === 'gdrive') ? 'google' : p;
       let existing: Record<string, unknown> = {};
@@ -468,7 +484,9 @@ export async function handleConnect(
         scope: creds['scope'] ?? null,
       };
 
-      writeFileSync(tokensPath, JSON.stringify(existing, null, 2), 'utf-8');
+      writeFileSync(tokensPath, JSON.stringify(existing, null, 2), { encoding: 'utf-8', mode: 0o600 });
+      // mode only applies to a new file, so tighten one that was already there
+      try { chmodSync(tokensPath, 0o600); } catch { /* non-fatal */ }
 
       return {
         provider: p,
@@ -484,8 +502,8 @@ export async function handleConnect(
     connected: false,
     oauthUrl,
     instructions: [
-      `Option A (Web UI): Run \`wikimem serve\` → open http://localhost:3456 → Settings → Connectors → Connect ${p}`,
-      `Option B (CLI): Run \`wikimem connect ${p}\` in your terminal for device flow`,
+      `Option A (Web UI): Run \`wikimem serve\` → open http://localhost:3141 → Settings → Connectors → Connect ${p}`,
+      `Option B (Link): While \`wikimem serve\` runs, open ${oauthUrl} and follow the "url" it returns`,
       `Option C (Direct): Call wikimem_connect with credentials: { access_token: "..." }`,
     ],
     message: `${p} requires OAuth authorization. See instructions to complete the connection.`,
@@ -698,11 +716,13 @@ export async function handleIngestUrl(
     url: url.trim(),
     tags: Array.isArray(tags) ? tags : [],
     category: typeof category === 'string' ? category.trim() : null,
-    success: result.success,
+    success: result.success && !isRejectedDuplicate(result.output),
     output: result.output.trim(),
-    message: result.success
-      ? `Successfully ingested URL: ${url.trim()}`
-      : `URL ingest failed. See output for details.`,
+    message: isRejectedDuplicate(result.output)
+      ? `Not ingested: duplicate of content already in the vault. See output for details.`
+      : result.success
+        ? `Successfully ingested URL: ${url.trim()}`
+        : `URL ingest failed. See output for details.`,
   };
 }
 

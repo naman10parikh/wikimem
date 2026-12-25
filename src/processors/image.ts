@@ -25,7 +25,7 @@ export async function processImage(filePath: string): Promise<ImageResult> {
 
   const imageData = readFileSync(filePath);
   const base64 = imageData.toString('base64');
-  const mediaType = getMediaType(ext);
+  const mediaType = sniffMediaType(imageData) ?? getMediaType(ext);
 
   // Use Claude vision to describe the image
   const apiKey = process.env['ANTHROPIC_API_KEY'];
@@ -125,6 +125,16 @@ function buildMarkdown(title: string, filePath: string, description: string): st
 
 ${description}
 `;
+}
+
+/** The type the bytes say they are: the vision API refuses an image labelled with another type */
+function sniffMediaType(data: Buffer): 'image/jpeg' | 'image/png' | 'image/gif' | 'image/webp' | undefined {
+  const head = data.toString('latin1', 0, 12);
+  if (head.startsWith('\xff\xd8\xff')) return 'image/jpeg';
+  if (head.startsWith('\x89PNG')) return 'image/png';
+  if (head.startsWith('GIF8')) return 'image/gif';
+  if (head.startsWith('RIFF') && head.endsWith('WEBP')) return 'image/webp';
+  return undefined;
 }
 
 function getMediaType(ext: string): 'image/jpeg' | 'image/png' | 'image/gif' | 'image/webp' {

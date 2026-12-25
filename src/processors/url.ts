@@ -54,20 +54,39 @@ async function processWithFetch(url: string): Promise<ProcessedUrl> {
     throw new Error(`Failed to fetch ${url}: ${response.status}`);
   }
 
+  // A binary file read as text is garbage: say so instead of ingesting it
+  const mimeType = (response.headers.get('content-type') ?? '').toLowerCase();
+  if (/^(?:image\/(?!svg)|audio\/|video\/|font\/|application\/(?:pdf|zip|gzip|octet-stream|msword|vnd\.(?:openxmlformats|ms-)))/.test(mimeType)) {
+    throw new Error(`${url} is a file (${mimeType}), not a web page. Download it and ingest the file.`);
+  }
+
   const html = await response.text();
 
   // Extract title
   const titleMatch = html.match(/<title(?:\s[^>]*)?>([\s\S]*?)<\/title>/i);
-  const title = titleMatch?.[1]?.replace(/\s+/g, ' ').trim() || new URL(url).hostname;
+  const title = decodeEntities(titleMatch?.[1] ?? '').replace(/\s+/g, ' ').trim() || new URL(url).hostname;
 
   // Strip HTML to get text content
-  const content = stripHtml(html);
+  // Plain text and Markdown have no tags to strip, unless a page was served with the wrong type
+  const isPlainText = /^text\/(?:plain|markdown|x-markdown)\b/i.test(response.headers.get('content-type') ?? '')
+    && !/^\s*<(?:!doctype|html|head|title|body)\b/i.test(html);
+  const content = isPlainText ? html.trim() : stripHtml(html);
 
   return {
     title,
     content: `# ${title}\n\nSource: ${url}\n\n${content.substring(0, 15000)}`,
     url,
   };
+}
+
+/** Decode numeric and common named entities. &amp; goes last, so "&amp;lt;" stays the text "&lt;". */
+function decodeEntities(text: string): string {
+  return text
+    .replace(/&#(?:x([0-9a-f]+)|(\d+));/gi, (match: string, hex?: string, dec?: string) => {
+      const code = hex ? parseInt(hex, 16) : parseInt(dec ?? '', 10);
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
+    })
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
 }
 
 function stripHtml(html: string): string {
@@ -77,7 +96,7 @@ function stripHtml(html: string): string {
   // Remove HTML tags
   text = text.replace(/<[^>]+>/g, ' ');
   // Decode common entities
-  text = text.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').replace(/&quot;/g, '"');
+  text = decodeEntities(text);
   // Normalize whitespace
   text = text.replace(/\s+/g, ' ').trim();
   return text;

@@ -111,7 +111,7 @@ function tryParseJson(raw: string): unknown {
  * Uses the caller's existing Claude Code subscription — **no API key needed**.
  *
  * @param systemPrompt — injected via `--system-prompt`
- * @param userPrompt   — the `-p` prompt text
+ * @param userPrompt   — the prompt text, sent on stdin
  * @param opts         — timeout, JSON parsing, extra args
  * @returns            — the raw text output (or parsed JSON when `opts.json`)
  */
@@ -131,7 +131,7 @@ export async function runWithClaudeCode(
   const timeoutMs = opts?.timeoutMs ?? 120_000;
 
   const args = [
-    '-p', userPrompt,
+    '-p',
     '--output-format', 'text',
     ...(systemPrompt ? ['--system-prompt', systemPrompt] : []),
     '--max-turns', '1',
@@ -143,13 +143,18 @@ export async function runWithClaudeCode(
 
   const text = await new Promise<string>((resolve, reject) => {
     const proc = spawn(binary, args, {
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env },
       timeout: timeoutMs,
     });
 
     let stdout = '';
     let stderr = '';
+
+    // Send the prompt on stdin: arguments have a size limit and show in the process list.
+    // If the CLI exits before reading it, 'close' below reports why, so ignore the broken pipe.
+    proc.stdin.on('error', () => {});
+    proc.stdin.end(userPrompt);
 
     // Decode as a stream: a character can be split between two chunks
     proc.stdout.setEncoding('utf-8');

@@ -24918,6 +24918,13 @@
         await Promise.all([loadHome(), loadTree()]);
         loadGitBadge();
         showView("home");
+        // `wikimem open <page>` links to /page/<page>. Open the title the vault returns, never text from the address bar.
+        const deepLink = /^\/page\/([^/]+)$/.exec(location.pathname);
+        if (deepLink) {
+          const page = await api("/api/pages/" + deepLink[1]).catch(() => null);
+          if (page) await openPage(page.title);
+          else showToast("That page is not in this wiki");
+        }
       }
       init();
 

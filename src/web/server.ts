@@ -3,7 +3,7 @@ import { readFileSync, existsSync, writeFileSync, mkdirSync, readdirSync, statSy
 import { join, resolve, extname, basename, dirname, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomBytes } from 'node:crypto';
-import { getVaultConfig, getVaultStats, ensureVaultDirs, listWikiPages, readWikiPage, writeWikiPage, readPageVersions, wikilinkTarget } from '../core/vault.js';
+import { getVaultConfig, getVaultStats, ensureVaultDirs, listWikiPages, readWikiPage, writeWikiPage, readPageVersions, slugify, wikilinkTarget } from '../core/vault.js';
 import type { VaultConfig } from '../core/vault.js';
 import { getBundledCredentials, getBundledDeviceFlowClientId, hasBundledDefaults } from '../core/oauth-defaults.js';
 import { loadConfig as readUserConfig, type UserConfig } from '../core/config.js';
@@ -31,6 +31,16 @@ interface GraphLink {
 interface GraphData {
   nodes: GraphNode[];
   links: GraphLink[];
+}
+
+/** Outside text (query strings, replies from other servers) must never reach a page as live HTML */
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 // In-memory cache for /api/graph — invalidated when wiki dir mtime changes
@@ -96,6 +106,29 @@ export function buildGraph(config: VaultConfig): GraphData {
   };
 }
 
+/** A copy of config.yaml that is safe to send to the browser: every key and client secret is cut short */
+function maskConfigSecrets(userConfig: Record<string, unknown>): Record<string, unknown> {
+  const cut = (value: unknown): unknown => (value ? String(value).slice(0, 8) + '…' : value);
+  const masked: Record<string, unknown> = { ...userConfig };
+  for (const key of Object.keys(masked)) {
+    if (/(api_key|client_secret)$/.test(key)) masked[key] = cut(masked[key]);
+  }
+  const providers = masked['providers'] as { keys?: Record<string, unknown> } | null | undefined;
+  if (providers?.keys) {
+    const keys = Object.entries(providers.keys).map(([k, v]) => [k, k === 'ollama_url' ? v : cut(v)] as const);
+    masked['providers'] = { ...providers, keys: Object.fromEntries(keys) };
+  }
+  return masked;
+}
+
+/** A client may send back the cut-short secrets it was shown: at any depth, those get their real value again */
+function restoreMasked(sent: unknown, shown: unknown, real: unknown): unknown {
+  const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+  if (sent === shown) return real;
+  if (!isObject(sent) || !isObject(shown) || !isObject(real)) return sent;
+  return Object.fromEntries(Object.entries(sent).map(([k, v]) => [k, restoreMasked(v, shown[k], real[k])]));
+}
+
 interface PageInfo {
   title: string;
   path: string;
@@ -104,6 +137,18 @@ interface PageInfo {
   wikilinks: string[];
   tags: string[];
   mtime?: string;
+}
+
+/** raw/ is never overwritten: the wanted path, or the first numbered one that is free or already holds this content */
+function freeRawPath(wanted: string, content: string | Buffer): string {
+  const bytes = typeof content === 'string' ? Buffer.from(content, 'utf-8') : content;
+  const ext = extname(wanted);
+  const stem = wanted.slice(0, wanted.length - ext.length);
+  let path = wanted;
+  for (let n = 2; existsSync(path) && !(statSync(path).isFile() && readFileSync(path).equals(bytes)); n++) {
+    path = `${stem}-${n}${ext}`;
+  }
+  return path;
 }
 
 function listPages(config: VaultConfig): PageInfo[] {
@@ -202,7 +247,8 @@ export function createServer(vaultRoot: string, port: number): void {
         return;
       }
       mkdirSync(config.wikiDir, { recursive: true });
-      writeFileSync(dest, content ?? `---\ntitle: "${title}"\ntype: page\n---\n\n# ${title}\n`, 'utf-8');
+      // A JSON string is a valid YAML string, with quotes and backslashes escaped
+      writeFileSync(dest, content ?? `---\ntitle: ${JSON.stringify(title)}\ntype: page\n---\n\n# ${title}\n`, 'utf-8');
       res.json({ status: 'created', path: dest, title });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -221,7 +267,7 @@ export function createServer(vaultRoot: string, port: number): void {
       const pages = listWikiPages(config.wikiDir);
       // Match by slug OR by frontmatter title (case-insensitive)
       const titleLower = title.toLowerCase();
-      const slugified = titleLower.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      const slugified = slugify(title);
       const match = pages.find((p) => {
         const fileSlug = basename(p, '.md');
         if (fileSlug === title || fileSlug === slugified) return true;
@@ -321,7 +367,7 @@ export function createServer(vaultRoot: string, port: number): void {
       if (!title) { res.status(400).json({ error: 'Missing title' }); return; }
       const pages = listWikiPages(config.wikiDir);
       const titleLower = title.toLowerCase();
-      const slugified = titleLower.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      const slugified = slugify(title);
       const match = pages.find((p) => {
         const fileSlug = basename(p, '.md');
         if (fileSlug === title || fileSlug === slugified) return true;
@@ -343,8 +389,7 @@ export function createServer(vaultRoot: string, port: number): void {
     try {
       const title = req.params['title'];
       if (!title) { res.status(400).json({ error: 'Missing title' }); return; }
-      const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-      const versions = readPageVersions(config.root, slug);
+      const slug = slugify(title);
       // Also include current page as the "latest" entry
       const pages = listWikiPages(config.wikiDir);
       const titleLower = title.toLowerCase();
@@ -353,6 +398,8 @@ export function createServer(vaultRoot: string, port: number): void {
         if (fileSlug === slug) return true;
         try { return readWikiPage(p).title.toLowerCase() === titleLower; } catch { return false; }
       });
+      // Versions are stored under the page's file name
+      const versions = readPageVersions(config.root, match ? basename(match, '.md') : slug);
       let current = null;
       if (match) {
         try {
@@ -386,7 +433,7 @@ export function createServer(vaultRoot: string, port: number): void {
 
       const pages = listWikiPages(config.wikiDir);
       const titleLower = title.toLowerCase();
-      const slugified = titleLower.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      const slugified = slugify(title);
       const match = pages.find((p) => {
         const fileSlug = basename(p, '.md');
         if (fileSlug === title || fileSlug === slugified) return true;
@@ -426,7 +473,7 @@ export function createServer(vaultRoot: string, port: number): void {
 
       const pages = listWikiPages(config.wikiDir);
       const titleLower = title.toLowerCase();
-      const slugified = titleLower.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      const slugified = slugify(title);
       const match = pages.find((p) => {
         const fileSlug = basename(p, '.md');
         if (fileSlug === title || fileSlug === slugified) return true;
@@ -466,7 +513,7 @@ export function createServer(vaultRoot: string, port: number): void {
 
       const pages = listWikiPages(config.wikiDir);
       const titleLower = title.toLowerCase();
-      const slugified = titleLower.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      const slugified = slugify(title);
       const match = pages.find((p) => {
         const fileSlug = basename(p, '.md');
         if (fileSlug === title || fileSlug === slugified) return true;
@@ -515,7 +562,7 @@ export function createServer(vaultRoot: string, port: number): void {
 
       const pages = listWikiPages(config.wikiDir);
       const titleLower = oldTitle.toLowerCase();
-      const slugified = titleLower.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      const slugified = slugify(oldTitle);
       const match = pages.find((p) => {
         const fileSlug = basename(p, '.md');
         if (fileSlug === oldTitle || fileSlug === slugified) return true;
@@ -524,8 +571,9 @@ export function createServer(vaultRoot: string, port: number): void {
       if (!match) { res.status(404).json({ error: 'Page not found' }); return; }
 
       const content = readFileSync(match, 'utf-8');
-      const newContent = content.replace(/^title:\s*["']?.*?["']?\s*$/m, `title: "${newTitle}"`);
-      const newSlug = newTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      // A JSON string is a valid YAML string; the function keeps a $ in the title as it is
+      const newContent = content.replace(/^title:\s*["']?.*?["']?\s*$/m, () => `title: ${JSON.stringify(newTitle)}`);
+      const newSlug = slugify(newTitle);
       if (!newSlug) { res.status(400).json({ error: 'Invalid title — produces empty slug' }); return; }
       const newPath = join(match.substring(0, match.lastIndexOf('/')), newSlug + '.md');
       if (!resolve(newPath).startsWith(resolve(config.wikiDir))) { res.status(403).json({ error: 'Path traversal denied' }); return; }
@@ -576,8 +624,9 @@ export function createServer(vaultRoot: string, port: number): void {
       const now = new Date().toISOString().split('T')[0] ?? '';
       const dateDir = join(config.rawDir, now);
       mkdirSync(dateDir, { recursive: true });
-      const dest = join(dateDir, basename(filename));
-      writeFileSync(dest, Buffer.concat(chunks));
+      const body = Buffer.concat(chunks);
+      const dest = freeRawPath(join(dateDir, basename(filename)), body);
+      writeFileSync(dest, body);
 
       const autoIngest = req.headers['x-auto-ingest'] !== 'false';
       if (autoIngest) {
@@ -750,12 +799,7 @@ export function createServer(vaultRoot: string, port: number): void {
     try {
       const { loadConfig } = await import('../core/config.js');
       const userConfig = loadConfig(config.configPath);
-      const safeConfig = { name: 'My Wiki', ...userConfig } as Record<string, unknown>;
-      if (safeConfig['api_key']) safeConfig['api_key'] = String(safeConfig['api_key']).slice(0, 8) + '…';
-      if (safeConfig['gemini_api_key']) {
-        safeConfig['gemini_api_key'] = String(safeConfig['gemini_api_key']).slice(0, 8) + '…';
-      }
-      res.json(safeConfig);
+      res.json(maskConfigSecrets({ name: 'My Wiki', ...userConfig } as Record<string, unknown>));
     } catch {
       res.json({ name: 'My Wiki' });
     }
@@ -768,7 +812,8 @@ export function createServer(vaultRoot: string, port: number): void {
       const YAML = await import('yaml');
       const updates = req.body as Record<string, unknown>;
       const current = loadConfig(config.configPath);
-      const merged = { ...current, ...updates };
+      const shown = maskConfigSecrets(current as Record<string, unknown>);
+      const merged = { ...current, ...(restoreMasked(updates, shown, current) as Record<string, unknown>) };
       writeFileSync(config.configPath, YAML.stringify(merged), 'utf-8');
       res.json({ status: 'saved' });
     } catch (err) {
@@ -993,9 +1038,7 @@ export function createServer(vaultRoot: string, port: number): void {
 
       const pages = listWikiPages(config.wikiDir);
       const titleLower = targetTitle.toLowerCase();
-      const slugified = titleLower
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '');
+      const slugified = slugify(targetTitle);
       const match = pages.find((p) => {
         const fileSlug = basename(p, '.md');
         if (fileSlug === targetTitle || fileSlug === slugified) return true;
@@ -2085,7 +2128,7 @@ export function createServer(vaultRoot: string, port: number): void {
 
       const pages = listWikiPages(config.wikiDir);
       const titleLower = title.toLowerCase();
-      const slugified = titleLower.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      const slugified = slugify(title);
       const match = pages.find((p) => {
         const fileSlug = basename(p, '.md');
         if (fileSlug === title || fileSlug === slugified) return true;
@@ -2417,7 +2460,7 @@ export function createServer(vaultRoot: string, port: number): void {
       const tokenBody = await tokenRes.json() as Record<string, unknown>;
       const accessToken = tokenBody['access_token'] as string | undefined;
       if (!accessToken) {
-        res.status(400).send(`<h2>Token exchange failed</h2><pre>${JSON.stringify(tokenBody, null, 2)}</pre>`); return;
+        res.status(400).send(`<h2>Token exchange failed</h2><pre>${escapeHtml(JSON.stringify(tokenBody, null, 2))}</pre>`); return;
       }
 
       saveOAuthToken(stateData.provider, {
@@ -2838,7 +2881,7 @@ export function createServer(vaultRoot: string, port: number): void {
       const { slugify } = await import('../core/vault.js');
       const dateDir = joinPath(config.rawDir, now);
       mkdir(dateDir, { recursive: true });
-      const filePath = joinPath(dateDir, `${slugify(pageTitle.substring(0, 60))}-webhook.md`);
+      const filePath = freeRawPath(joinPath(dateDir, `${slugify(pageTitle.substring(0, 60))}-webhook.md`), markdown);
       write(filePath, markdown, 'utf-8');
 
       // Tell the watcher to skip this file (webhook handles ingest)
@@ -2966,7 +3009,7 @@ export function createServer(vaultRoot: string, port: number): void {
       const dateDir = join(config.rawDir, now);
       mkdirSync(dateDir, { recursive: true });
       const slug = slugify(pageTitle.substring(0, 60));
-      const filePath = join(dateDir, `${slug}-gw-${sourceLabel}.md`);
+      const filePath = freeRawPath(join(dateDir, `${slug}-gw-${sourceLabel}.md`), markdown);
       writeFileSync(filePath, markdown, 'utf-8');
 
       webhookIngestingFiles.add(filePath);
@@ -3099,7 +3142,8 @@ export function createServer(vaultRoot: string, port: number): void {
     try {
       const { autoImprove, maxImprovements, maxBudget, model } = req.body as { autoImprove?: boolean; maxImprovements?: number; maxBudget?: number; model?: string } ?? {};
       const { runObserver } = await import('../core/observer.js');
-      const report = await runObserver(config, { autoImprove, maxImprovements, maxBudget, model });
+      // The Settings list names local models "ollama/<model>"; Ollama itself knows them without the prefix
+      const report = await runObserver(config, { autoImprove, maxImprovements, maxBudget, model: model?.replace(/^ollama\//, '') });
       res.json({
         success: true,
         date: report.date,
@@ -3622,7 +3666,9 @@ export function createServer(vaultRoot: string, port: number): void {
         const reposDir = join(vaultRoot, '.wikimem-repos');
         mkdirSync(reposDir, { recursive: true });
         const repoName = (body.url ?? '').split('/').pop()?.replace('.git', '') || 'repo';
-        resolvedPath = join(reposDir, repoName);
+        // Two repos can share a name (a/docs and b/docs), so each URL gets its own folder
+        const urlKey = createHash('sha256').update(body.url ?? '').digest('hex').slice(0, 12);
+        resolvedPath = join(reposDir, urlKey, repoName);
         if (!existsSync(resolvedPath)) {
           const result = await mgr.cloneRepo(body.url!, resolvedPath);
           if (!result.success) {
@@ -3687,12 +3733,21 @@ export function createServer(vaultRoot: string, port: number): void {
       const userConfig = loadConfig(config.configPath);
       const provider = createProviderFromUserConfig(userConfig);
 
-      for (const filePath of files.slice(0, 50)) { // cap at 50 per sync
+      // Files an earlier sync took in are skipped, so the next sync goes on to the rest
+      const { loadManifest, saveManifest, diffManifest, recordIngest } = await import('../core/source-manifest.js');
+      const { newFiles, changedFiles } = diffManifest(files, loadManifest(vaultRoot));
+
+      for (const filePath of [...newFiles, ...changedFiles].slice(0, 50)) { // cap at 50 per sync
         try {
+          // Recorded as it is before the ingest, so an edit made meanwhile is taken in next time
+          const entry = recordIngest({ version: 1, entries: {} }, filePath);
           const result = await ingestSource(filePath, config, provider, { verbose: false });
           pagesCreated += result.pagesUpdated ?? 0;
           linksAdded += result.linksAdded ?? 0;
           ingested++;
+          const manifest = loadManifest(vaultRoot); // read again: another sync may have saved meanwhile
+          manifest.entries[filePath] = entry;
+          saveManifest(vaultRoot, manifest);
         } catch (e) {
           errors.push(`${basename(filePath)}: ${String(e).substring(0, 100)}`);
         }
@@ -3778,7 +3833,10 @@ export function createServer(vaultRoot: string, port: number): void {
       const { schedule } = req.body as { schedule?: string };
       if (!provider || !schedule) { res.status(400).json({ error: 'Missing provider or schedule' }); return; }
       const scheduler = await getSyncScheduler();
-      scheduler.schedule(provider, schedule);
+      if (!scheduler.schedule(provider, schedule)) {
+        res.status(400).json({ error: `Invalid schedule: ${schedule}` });
+        return;
+      }
       res.json({ status: 'scheduled', provider, schedule });
     } catch (err) {
       res.status(500).json({ error: String(err) });
@@ -4274,7 +4332,8 @@ export function createServer(vaultRoot: string, port: number): void {
         for (const att of attachments) {
           const isText = !att.contentType || att.contentType.startsWith('text/');
           if (!isText) continue;
-          const tmpFile = pathJoin(tmpDir, `${att.name}-${randomBytes(4).toString('hex')}.txt`);
+          // The sender picks the name: keep only its last part, so it cannot leave this folder
+          const tmpFile = pathJoin(tmpDir, `${basename(att.name ?? 'attachment')}-${randomBytes(4).toString('hex')}.txt`);
           writeFileSync(tmpFile, att.content, 'utf-8');
           const result = await ingestSource(tmpFile, config, provider, {
             verbose: false,
@@ -4468,7 +4527,7 @@ export function createServer(vaultRoot: string, port: number): void {
       const state = req.query['state'] as string | undefined;
       const error = req.query['error'] as string | undefined;
       if (error) {
-        res.status(400).send(`<!DOCTYPE html><html><body style="font-family:system-ui;background:#141312;color:#eee;padding:40px;text-align:center"><h2 style="color:#f87171">MCP authorization failed</h2><p>${String(error).slice(0, 200)}</p><script>setTimeout(function(){window.close()},3000)</script></body></html>`);
+        res.status(400).send(`<!DOCTYPE html><html><body style="font-family:system-ui;background:#141312;color:#eee;padding:40px;text-align:center"><h2 style="color:#f87171">MCP authorization failed</h2><p>${escapeHtml(String(error).slice(0, 200))}</p><script>setTimeout(function(){window.close()},3000)</script></body></html>`);
         return;
       }
       if (!code || !state) {
@@ -4488,16 +4547,16 @@ export function createServer(vaultRoot: string, port: number): void {
         h2 { color: #4ec9b0; margin: 0 0 8px; } p { color: #888; font-size: 13px; margin: 6px 0; }
         code { font-size: 11px; background: #2a2a2a; padding: 2px 6px; border-radius: 4px; color: #4ec9b0; }
       </style></head><body><div class="card"><h2>MCP server connected</h2>
-        <p><code>${entry.label ?? entry.mcp_url}</code></p>
+        <p><code>${escapeHtml(entry.label ?? entry.mcp_url)}</code></p>
         <p>WikiMem is now a client of this MCP server.</p>
         <p style="margin-top:14px;font-size:11px;color:#666">This window will close automatically.</p>
       </div>
-      <script>if(window.opener){window.opener.postMessage({type:'wikimem-mcp-connected',mcpUrl:${JSON.stringify(entry.mcp_url)}},'http://localhost:${port}');}setTimeout(function(){window.close()},2000)</script>
+      <script>if(window.opener){window.opener.postMessage({type:'wikimem-mcp-connected',mcpUrl:${JSON.stringify(entry.mcp_url).replace(/</g, '\\u003c')}},'http://localhost:${port}');}setTimeout(function(){window.close()},2000)</script>
       </body></html>`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (process.env['NODE_ENV'] !== 'production') console.error('[MCP callback]', msg);
-      res.status(500).send(`<!DOCTYPE html><html><body style="font-family:system-ui;background:#141312;color:#eee;padding:40px;text-align:center"><h2 style="color:#f87171">Token exchange failed</h2><p style="color:#888">${msg.slice(0, 300)}</p></body></html>`);
+      res.status(500).send(`<!DOCTYPE html><html><body style="font-family:system-ui;background:#141312;color:#eee;padding:40px;text-align:center"><h2 style="color:#f87171">Token exchange failed</h2><p style="color:#888">${escapeHtml(msg.slice(0, 300))}</p></body></html>`);
     }
   });
 
@@ -4600,9 +4659,15 @@ export function createServer(vaultRoot: string, port: number): void {
 
   // Security: bind to 127.0.0.1 only — prevents other hosts on the network from
   // overwriting tokens via POST /api/auth/tokens/:provider (no auth check there).
-  app.listen(port, '127.0.0.1', () => {
-    console.log(`\n  wikimem web UI running at http://localhost:${port}`);
-    console.log(`  Vault: ${vaultRoot}\n`);
+  app.listen(port, '127.0.0.1', (err?: Error) => {
+    // Express 5 also calls this when listening fails, for example when the port is in use
+    if (err) {
+      console.error(`\n  Could not start the web UI on port ${port}: ${err.message}\n`);
+      process.exit(1);
+    } else {
+      console.log(`\n  wikimem web UI running at http://localhost:${port}`);
+      console.log(`  Vault: ${vaultRoot}\n`);
+    }
   });
 }
 

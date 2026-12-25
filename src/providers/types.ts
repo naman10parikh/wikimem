@@ -53,6 +53,6 @@ export interface ProviderChainConfig {
   primary: ProviderChainId;
   fallback: ProviderChainId[];
   keys?: ProviderChainKeys;
-  /** Default model passed to each concrete provider */
+  /** Model for the primary provider; each fallback uses its own default */
   model?: string;
 }

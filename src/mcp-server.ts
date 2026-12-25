@@ -392,6 +392,18 @@ export async function dispatchJsonRpc(
 
 // ─── Tool handlers ─────────────────────────────────────────────────────────
 
+/** Ingest writes the plural page type; the vault schema, query and improve write the singular one */
+const PLURAL_TYPES = new Map([
+  ['source', 'sources'],
+  ['entity', 'entities'],
+  ['concept', 'concepts'],
+  ['synthesis', 'syntheses'],
+]);
+
+function pluralType(type: string): string {
+  return PLURAL_TYPES.get(type) ?? type;
+}
+
 async function handleToolCall(name: string, args: Record<string, unknown>): Promise<unknown> {
   const config = getVaultConfig(vaultRoot);
 
@@ -506,7 +518,7 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
             ? page.frontmatter['type'].toLowerCase()
             : 'unknown';
 
-          if (typeFilter && pageType !== typeFilter) return [];
+          if (typeFilter && pluralType(pageType) !== pluralType(typeFilter)) return [];
 
           return [{
             title: page.title,
@@ -575,13 +587,19 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
         proc.on('error', (err) => res({ success: false, output: err.message }));
       });
 
+      // The CLI also exits 0 when it rejects a duplicate or finds nothing to ingest in a folder
+      const nothingAdded = result.success
+        &&/Use --force to override\.|No ingestable files found in directory\.|^\s*Ingested:\s+0$/m.test(result.output);
+
       return {
         source,
-        success: result.success,
+        success: result.success && !nothingAdded,
         output: result.output.trim(),
-        message: result.success
-          ? `Successfully ingested: ${source}`
-          : `Ingest failed. See output for details.`,
+        message: nothingAdded
+          ? `Nothing was ingested from: ${source}. See output for the reason.`
+          : result.success
+            ? `Successfully ingested: ${source}`
+            : `Ingest failed. See output for details.`,
       };
     }
 
@@ -743,6 +761,7 @@ export async function startMcpServer(vault: string): Promise<void> {
   process.stderr.write(`[wikimem-mcp] Starting. Vault: ${vaultRoot}\n`);
 
   const rl = createInterface({ input: process.stdin, terminal: false });
+  const running = new Set<Promise<void>>();
 
   rl.on('line', (line) => {
     const trimmed = line.trim();
@@ -760,7 +779,7 @@ export async function startMcpServer(vault: string): Promise<void> {
       return;
     }
 
-    handleRequest(req)
+    const job: Promise<void> = handleRequest(req)
       .then((response) => {
         if (response) send(response);
       })
@@ -770,11 +789,14 @@ export async function startMcpServer(vault: string): Promise<void> {
           id: req.id ?? null,
           error: { code: -32603, message: err instanceof Error ? err.message : String(err) },
         });
-      });
+      })
+      .finally(() => { running.delete(job); });
+    running.add(job);
   });
 
   rl.on('close', () => {
     process.stderr.write('[wikimem-mcp] stdin closed, shutting down.\n');
-    process.exit(0);
+    // Answer the requests that are still running before leaving
+    void Promise.allSettled([...running]).then(() => process.exit(0));
   });
 }

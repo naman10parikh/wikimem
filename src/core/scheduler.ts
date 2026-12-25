@@ -12,10 +12,11 @@
  */
 
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, appendFileSync } from 'node:fs';
-import { join, basename, extname } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
+import { join, basename, extname, resolve } from 'node:path';
 import cron from 'node-cron';
-import type { VaultConfig } from './vault.js';
+import { pipelineEvents } from './pipeline-events.js';
+import { listWikiPages, readWikiPage, type VaultConfig } from './vault.js';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -138,6 +139,39 @@ function savePersistedState(vaultRoot: string, state: PersistedState): void {
   const dir = join(vaultRoot, '.wikimem');
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   writeFileSync(getStatePath(vaultRoot), JSON.stringify(state, null, 2), 'utf-8');
+}
+
+/** When each raw/ file last reached the wiki: from the pages that name it as a source, and from log.md */
+function lastIngestedAt(config: VaultConfig): Map<string, number> {
+  const times = new Map<string, number>();
+  const note = (file: string, time: number): void => {
+    const path = resolve(config.root, file);
+    times.set(path, Math.max(times.get(path) ?? 0, time));
+  };
+
+  for (const pagePath of listWikiPages(config.wikiDir)) {
+    try {
+      const { sources, learned_at: learnedAt } = readWikiPage(pagePath).frontmatter;
+      // Older pages have no learned_at: count their sources as done
+      const time = new Date(learnedAt as string).getTime() || Infinity;
+      for (const source of Array.isArray(sources) ? sources : []) note(String(source), time);
+    } catch { /* skip unreadable pages */ }
+  }
+
+  // A later source can take over a page, so read the log too. An ingest that made 0 pages is not done.
+  const log = existsSync(config.logPath) ? readFileSync(config.logPath, 'utf-8') : '';
+  const entry = /^## \[(\S+) (\d\d:\d\d)\] ingest \|.*\n\nProcessed (.+)\. Created\/updated [1-9]\d* pages\.$/gm;
+  for (const [, day, time, file] of log.matchAll(entry)) {
+    note(file ?? '', Date.parse(`${day}T${time}:00Z`) || 0);
+  }
+  return times;
+}
+
+/** True when the wiki already has this version of the raw/ file */
+function isIngested(file: string, times: Map<string, number>): boolean {
+  const time = times.get(resolve(file));
+  if (time === undefined) return false;
+  return Math.floor(statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0) <= time;
 }
 
 function appendRunLog(vaultRoot: string, log: AutomationRunLog): void {
@@ -417,7 +451,8 @@ export class AutomationScheduler extends EventEmitter {
     }
 
     const job = cron.schedule(state.schedule, () => {
-      void this.executeRun(id);
+      // The last run is still going: a second one would do and pay for the same work
+      if (!this.running.has(id)) void this.executeRun(id);
     }, { scheduled: true });
 
     this.cronJobs.set(id, job);
@@ -549,25 +584,13 @@ export class AutomationScheduler extends EventEmitter {
   }
 
   private async runObserver(): Promise<Record<string, unknown>> {
-    const { loadConfig } = await import('./config.js');
-    const userConfig = loadConfig(this.config.configPath);
-
-    // Check if claude-code mode is configured
-    if (userConfig.llm_mode === 'claude-code') {
-      const { isClaudeCodeAvailable, runWithClaudeCode } = await import('./claude-code.js');
-      if (isClaudeCodeAvailable()) {
-        const output = await runWithClaudeCode(
-          'You are a wiki quality observer. Score pages, find orphans, flag contradictions, identify gaps.',
-          `Run the observer quality scan on the wiki at ${this.vaultRoot}. Score all pages, find orphans, flag contradictions, identify knowledge gaps. Auto-improve the 3 weakest pages.`,
-          { timeoutMs: 120_000 },
-        );
-        return { mode: 'claude-code', output: output.slice(0, 500) };
-      }
-    }
-
+    // Claude Code mode needs no branch here: the observer gets its provider from config.yaml, and the CLI runs
+    // without tools, so it cannot scan the vault itself
     const { runObserver } = await import('./observer.js');
+    // config.yaml: pages change without a person's approval only when `auto_apply` is true (its default is false)
+    const improve = (await import('./config.js')).loadConfig(this.config.configPath).improve;
     const report = await runObserver(this.config, {
-      autoImprove: true,
+      autoImprove: improve?.enabled !== false && improve?.auto_apply === true,
       maxImprovements: 3,
       maxBudget: 2.0,
     });
@@ -616,6 +639,13 @@ export class AutomationScheduler extends EventEmitter {
       return { filesFound: 0 };
     }
 
+    // Files the wiki already has are not sent to the model again
+    const ingestedAt = lastIngestedAt(this.config);
+    const pending = files.filter((file) => !isIngested(file, ingestedAt));
+    if (pending.length === 0) {
+      return { filesFound: files.length, ingested: 0, errors: 0, failed: [] };
+    }
+
     const { ingestSource } = await import('./ingest.js');
     const { createProviderFromUserConfig } = await import('../providers/index.js');
     const { loadConfig } = await import('./config.js');
@@ -625,7 +655,7 @@ export class AutomationScheduler extends EventEmitter {
     let ingested = 0;
     let errors = 0;
     const failed: string[] = [];
-    for (const file of files) {
+    for (const file of pending) {
       try {
         const result = await ingestSource(file, this.config, provider, { verbose: false });
         if (!result.rejected) ingested++;
@@ -665,7 +695,8 @@ export class AutomationScheduler extends EventEmitter {
       ]);
 
       const watcher = chokidarModule.watch(rawDir, {
-        ignored: ['**/.git/**', '**/*.tmp', '**/*.meta.json'],
+        // chokidar 4 has no globs: a string only matches that exact path
+        ignored: [/\/\.git(\/|$)/, /\.tmp$/, /\.meta\.json$/],
         persistent: true,
         ignoreInitial: true,
         awaitWriteFinish: { stabilityThreshold: 1500 },
@@ -674,6 +705,9 @@ export class AutomationScheduler extends EventEmitter {
       watcher.on('add', (filePath: string) => {
         const ext = extname(filePath).toLowerCase();
         if (!INGESTIBLE.has(ext)) return;
+
+        // A webhook or upload wrote this file and is ingesting it already
+        if (pipelineEvents.inFlight.has(filePath)) return;
 
         console.log(`[scheduler:watcher] New file: ${basename(filePath)}`);
         this.emitAutomationEvent('pipeline-watcher', 'running', `Processing ${basename(filePath)}`);
@@ -688,6 +722,11 @@ export class AutomationScheduler extends EventEmitter {
             const { loadConfig } = await import('./config.js');
             const userConfig = loadConfig(this.config.configPath);
             const provider = createProviderFromUserConfig(userConfig);
+            // Another ingest copied this file into raw/ after it read it: the wiki has it already
+            if (isIngested(filePath, lastIngestedAt(this.config))) {
+              this.emitAutomationEvent('pipeline-watcher', 'idle', `Already in the wiki: ${basename(filePath)}`);
+              return;
+            }
             const result = await ingestSource(filePath, this.config, provider, { verbose: false });
 
             const duration = Date.now() - startMs;

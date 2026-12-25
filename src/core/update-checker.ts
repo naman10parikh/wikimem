@@ -68,7 +68,8 @@ export async function checkForUpdates(): Promise<void> {
   saveCheckTimestamp();
 
   if (latest && isNewer(latest, current)) {
-    console.log(
+    // stderr: stdout may be JSON (status --json, export) or the MCP stream
+    console.error(
       `\nUpdate available: ${current} → ${latest} — run: npm install -g wikimem@latest`
     );
   }

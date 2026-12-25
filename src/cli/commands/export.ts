@@ -1,8 +1,8 @@
 import { Command } from 'commander';
 import chalk from 'chalk';
-import { resolve, relative } from 'node:path';
+import { resolve, relative, basename } from 'node:path';
 import { existsSync, writeFileSync } from 'node:fs';
-import { getVaultConfig, listWikiPages, readWikiPage } from '../../core/vault.js';
+import { getVaultConfig, listWikiPages, readWikiPage, slugify, wikilinkTarget } from '../../core/vault.js';
 
 interface ExportOptions {
   vault?: string;
@@ -47,6 +47,7 @@ export function registerExportCommand(program: Command): void {
 
       const nodes: GraphNode[] = [];
       const edges: GraphEdge[] = [];
+      const pageLinks: Array<{ source: string; wikilinks: string[] }> = [];
 
       for (const pagePath of pages) {
         try {
@@ -61,12 +62,27 @@ export function registerExportCommand(program: Command): void {
             path: relative(config.wikiDir, pagePath),
           });
 
-          for (const link of page.wikilinks) {
-            edges.push({ source: page.title, target: link });
-          }
+          pageLinks.push({ source: page.title, wikilinks: page.wikilinks });
         } catch {
           // skip unreadable pages
         }
+      }
+
+      // A link may name a page by title, by title in another case, or by file name. Later entries win, so the
+      // exact title goes in last: a file name never takes a link from the page that has that title
+      const nodeIds = new Map<string, string>();
+      for (const node of nodes) nodeIds.set(basename(node.path, '.md').toLowerCase(), node.id);
+      for (const node of nodes) nodeIds.set(node.id.toLowerCase(), node.id);
+      for (const node of nodes) nodeIds.set(node.id, node.id);
+
+      for (const { source, wikilinks } of pageLinks) {
+        const targets = new Set<string>();
+        for (const link of wikilinks) {
+          const name = wikilinkTarget(link);
+          if (!name) continue; // [[#heading]] points inside this page
+          targets.add(nodeIds.get(name) ?? nodeIds.get(name.toLowerCase()) ?? nodeIds.get(slugify(name)) ?? name);
+        }
+        for (const target of targets) edges.push({ source, target });
       }
 
       const format = (options.format ?? 'json').toLowerCase();

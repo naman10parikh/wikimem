@@ -233,7 +233,7 @@ export function registerOAuthRoutes(app: Express, opts: OAuthRouteOptions): void
     }
 
     // Auto-approve path — CI/tests skip the consent screen.
-    if (autoApprove || hasSessionApproval(clientId)) {
+    if (autoApprove || hasSessionApproval(clientId, scope)) {
       const code = randomBytes(24).toString('hex');
       saveAuthorizationCode({
         code,
@@ -246,7 +246,7 @@ export function registerOAuthRoutes(app: Express, opts: OAuthRouteOptions): void
         user_id: 'local',
         expires_at: Date.now() + AUTHORIZATION_CODE_TTL_SECONDS * 1000,
       });
-      recordSessionApproval(clientId);
+      recordSessionApproval(clientId, scope);
       const target = new URL(redirectUri);
       target.searchParams.set('code', code);
       if (state) target.searchParams.set('state', state);
@@ -319,7 +319,7 @@ export function registerOAuthRoutes(app: Express, opts: OAuthRouteOptions): void
       user_id: 'local',
       expires_at: Date.now() + AUTHORIZATION_CODE_TTL_SECONDS * 1000,
     });
-    recordSessionApproval(clientId);
+    recordSessionApproval(clientId, scope);
     const target = new URL(redirectUri);
     target.searchParams.set('code', code);
     if (state) target.searchParams.set('state', state);

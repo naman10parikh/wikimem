@@ -35,6 +35,11 @@ export function registerScrapeCommand(program: Command): void {
         process.exit(1);
       }
 
+      if (options.source && !sources.some((s) => s.name === options.source)) {
+        console.error(chalk.red(`Source "${options.source}" not found in config.yaml.`));
+        process.exit(1);
+      }
+
       const spinner = ora('Scraping external sources...').start();
 
       try {

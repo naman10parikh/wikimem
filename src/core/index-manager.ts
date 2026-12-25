@@ -20,17 +20,18 @@ export async function updateIndex(
   for (const page of newPages) {
     const link = `- [[${page.title}]] — ${page.summary}`;
     const sectionHeader = `## ${capitalize(page.category)}`;
+    // The whole line: "## Concept" is not "## Concepts"
+    const sectionLine = new RegExp(`^${escapeRegex(sectionHeader)}[ \\t]*$`, 'm');
 
-    if (indexContent.includes(`[[${page.title}]]`)) {
+    // Only a list item that starts with the link is its entry: another page's summary may name it too
+    const entryLine = new RegExp(`^([ \\t]*[-*+] )\\[\\[${escapeRegex(page.title)}\\]\\].*$`, 'gm');
+
+    if (entryLine.test(indexContent)) {
       // Update existing entry
-      const regex = new RegExp(`- \\[\\[${escapeRegex(page.title)}\\]\\].*`, 'g');
-      indexContent = indexContent.replace(regex, link);
-    } else if (indexContent.includes(sectionHeader)) {
+      indexContent = indexContent.replace(entryLine, (_line, bullet: string) => `${bullet}${link.slice(2)}`);
+    } else if (sectionLine.test(indexContent)) {
       // Add under existing section
-      indexContent = indexContent.replace(
-        sectionHeader,
-        `${sectionHeader}\n${link}`,
-      );
+      indexContent = indexContent.replace(sectionLine, () => `${sectionHeader}\n${link}`);
     } else {
       // Add new section
       indexContent += `\n${sectionHeader}\n${link}\n`;

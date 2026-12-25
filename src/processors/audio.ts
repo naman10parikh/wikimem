@@ -1,6 +1,6 @@
 import { execSync, spawnSync } from 'node:child_process';
 import { basename, extname, join } from 'node:path';
-import { existsSync, readFileSync, unlinkSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
 export interface AudioResult {
@@ -97,13 +97,14 @@ async function transcribeWithOpenAIWhisper(filePath: string, title: string, apiK
 }
 
 async function transcribeWithWhisper(filePath: string, title: string): Promise<AudioResult> {
-  const tmpOutput = join(tmpdir(), `wikimem-whisper-${Date.now()}`);
+  // A private folder: whisper names its output after the source, which may match another file or run
+  const tmpOutput = mkdtempSync(join(tmpdir(), 'wikimem-whisper-'));
 
   const result = spawnSync('whisper', [
     filePath,
     '--model', 'base',
     '--output_format', 'txt',
-    '--output_dir', tmpdir(),
+    '--output_dir', tmpOutput,
     '--fp16', 'False',
   ], { encoding: 'utf-8', timeout: 300000 });
 
@@ -112,11 +113,15 @@ async function transcribeWithWhisper(filePath: string, title: string): Promise<A
   }
 
   // Find the output .txt file
-  const txtPath = join(tmpdir(), `${basename(filePath, extname(filePath))}.txt`);
-  const transcript = existsSync(txtPath) ? readFileSync(txtPath, 'utf-8').trim() : '';
+  const txtPath = join(tmpOutput, `${basename(filePath, extname(filePath))}.txt`);
+  if (!existsSync(txtPath)) {
+    // whisper exits 0 even when it skips a file it cannot read
+    throw new Error(`Whisper wrote no transcript: ${(result.stderr || result.stdout).trim().slice(-300)}`);
+  }
+  const transcript = readFileSync(txtPath, 'utf-8').trim();
 
   // Clean up
-  if (existsSync(txtPath)) unlinkSync(txtPath);
+  rmSync(tmpOutput, { recursive: true, force: true });
 
   // Get duration via ffprobe if available
   const duration = getDuration(filePath);

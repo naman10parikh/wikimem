@@ -12,7 +12,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { VaultConfig } from './vault.js';
-import { slugify } from './vault.js';
+import { rawFilePath } from './scrape.js';
 import type { UserConfig, SourceConfig } from './config.js';
 import { appendAuditEntry } from './audit-trail.js';
 
@@ -76,7 +76,7 @@ function parseRssItems(xml: string): RssItem[] {
   const items = xml.match(/<item[\s>][\s\S]*?<\/item>/g) ?? [];
   return items.map((item) => ({
     title: stripCdata(item.match(/<title>([\s\S]*?)<\/title>/)?.[1] ?? 'Untitled').trim(),
-    link: (item.match(/<link>\s*([\s\S]*?)\s*<\/link>/)?.[1] ?? '').trim(),
+    link: cleanLink(item.match(/<link>\s*([\s\S]*?)\s*<\/link>/)?.[1] ?? ''),
     description: stripCdata(item.match(/<description>([\s\S]*?)<\/description>/)?.[1] ?? ''),
     pubDate: item.match(/<pubDate>([\s\S]*?)<\/pubDate>/)?.[1]?.trim() ?? '',
   }));
@@ -86,8 +86,7 @@ function parseAtomEntries(xml: string): RssItem[] {
   const entries = xml.match(/<entry[\s>][\s\S]*?<\/entry>/g) ?? [];
   return entries.map((entry) => ({
     title: stripCdata(entry.match(/<title[^>]*>([\s\S]*?)<\/title>/)?.[1] ?? 'Untitled').trim(),
-    link: entry.match(/<link[^>]*href=["']([^"']+)["'][^>]*\/?>/)?.[1]?.trim()
-      ?? (entry.match(/<link[^>]*>([\s\S]*?)<\/link>/)?.[1] ?? '').trim(),
+    link: cleanLink(atomLink(entry)),
     description: stripCdata(
       entry.match(/<summary[^>]*>([\s\S]*?)<\/summary>/)?.[1]
         ?? entry.match(/<content[^>]*>([\s\S]*?)<\/content>/)?.[1]
@@ -95,6 +94,19 @@ function parseAtomEntries(xml: string): RssItem[] {
     ),
     pubDate: entry.match(/<(?:updated|published)>([\s\S]*?)<\/(?:updated|published)>/)?.[1]?.trim() ?? '',
   }));
+}
+
+/** The entry's own page: rel="alternate" or no rel, before replies, edit or self links */
+function atomLink(entry: string): string {
+  const tags = entry.match(/<link\b[^>]*>/g) ?? [];
+  const page = tags.find((t) => !/\srel=/.test(t) || /\srel=["']alternate["']/.test(t)) ?? tags[0];
+  return page?.match(/\shref=["']([^"']+)["']/)?.[1]
+    ?? entry.match(/<link[^>]*>([\s\S]*?)<\/link>/)?.[1]
+    ?? '';
+}
+
+function cleanLink(link: string): string {
+  return stripCdata(link).replace(/&amp;/g, '&');
 }
 
 function parseFeedItems(xml: string): RssItem[] {
@@ -251,8 +263,7 @@ async function processSource(
 
         // Build markdown content
         const markdown = buildArticleMarkdown(item.title, item.link, source.name, item.description, fullContent, item.pubDate);
-        const fileName = `${slugify(item.title.substring(0, 60))}.md`;
-        const filePath = join(dateDir, fileName);
+        const filePath = rawFilePath(dateDir, item.title, item.link, item.description);
         writeFileSync(filePath, markdown, 'utf-8');
         action.deposited = true;
 
@@ -288,8 +299,7 @@ async function processSource(
         actions.push(action);
       } else {
         const markdown = `# ${source.name}\n\nSource: ${source.url}\nScraped: ${new Date().toISOString()}\n\n${content}`;
-        const fileName = `${slugify(source.name)}.md`;
-        const filePath = join(dateDir, fileName);
+        const filePath = rawFilePath(dateDir, source.name, source.url ?? '');
         writeFileSync(filePath, markdown, 'utf-8');
         action.deposited = true;
 
@@ -336,6 +346,8 @@ async function ingestFile(
     verbose: false,
     addedBy: 'agent',
   });
+  // A duplicate is turned away without an error: report it as not ingested
+  if (result.rejected) throw new Error(result.rejectionReason ?? 'Rejected as a duplicate');
   return { pagesCreated: result.pagesUpdated };
 }
 

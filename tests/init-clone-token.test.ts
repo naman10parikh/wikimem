@@ -1,55 +1,61 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { Command } from 'commander';
-
-// No network: both calls fail the way Node does, with the full command in the message.
-vi.mock('node:child_process', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('node:child_process')>()),
-  execSync: (cmd: string) => {
-    throw new Error(`Command failed: ${cmd}`);
-  },
-  execFileSync: (file: string, args: string[]) => {
-    throw new Error(`Command failed: ${[file, ...args].join(' ')}`);
-  },
-}));
-
 import { registerInitCommand } from '../src/cli/commands/init.js';
 
-describe('init --from-repo clone failure', () => {
-  const previousToken = process.env['GITHUB_TOKEN'];
+vi.mock('../src/core/ingest.js', () => ({
+  ingestSource: vi.fn(async () => ({ title: 't', pagesUpdated: 1, linksAdded: 0, rawPath: '' })),
+}));
+vi.mock('../src/providers/index.js', () => ({ createProviderFromUserConfig: () => ({}) }));
+
+const FAKE_TOKEN = 'not-a-real-token';
+
+describe('init --from-repo --keep-clone', () => {
   let base: string;
+  let repo: string;
 
   beforeEach(() => {
-    base = mkdtempSync(join(tmpdir(), 'wikimem-init-clone-'));
-    process.env['GITHUB_TOKEN'] = 'fake-token-for-test';
+    base = mkdtempSync(join(tmpdir(), 'wikimem-init-token-'));
+    repo = join(base, 'repo');
+    mkdirSync(repo);
+    writeFileSync(join(repo, 'README.md'), '# Widget');
+    execFileSync('git', ['init', '-q'], { cwd: repo });
+    execFileSync('git', ['add', '.'], { cwd: repo });
+    execFileSync(
+      'git',
+      ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'init'],
+      { cwd: repo },
+    );
+
+    // No network: git reads the local repository in place of the GitHub URL
+    vi.stubEnv('GITHUB_TOKEN', FAKE_TOKEN);
+    vi.stubEnv('GIT_CONFIG_COUNT', '1');
+    vi.stubEnv('GIT_CONFIG_KEY_0', `url.${pathToFileURL(repo).href}.insteadOf`);
+    vi.stubEnv('GIT_CONFIG_VALUE_0', `https://x-access-token:${FAKE_TOKEN}@github.com/acme/widget.git`);
+    vi.spyOn(console, 'log').mockImplementation(() => {});
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
-    if (previousToken === undefined) delete process.env['GITHUB_TOKEN'];
-    else process.env['GITHUB_TOKEN'] = previousToken;
     rmSync(base, { recursive: true, force: true });
   });
 
-  it('does not print the GitHub token', async () => {
-    const printed: string[] = [];
-    vi.spyOn(console, 'log').mockImplementation((...args) => void printed.push(args.join(' ')));
-    vi.spyOn(console, 'error').mockImplementation((...args) => void printed.push(args.join(' ')));
-    vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
-      throw new Error(`exit ${code}`);
-    }) as never);
-
+  it('does not leave the GitHub token in the kept clone', async () => {
+    const vault = join(base, 'vault');
     const program = new Command();
     registerInitCommand(program);
-    await expect(
-      program.parseAsync(['init', join(base, 'v'), '--from-repo', 'https://github.com/me/typo'], { from: 'user' }),
-    ).rejects.toThrow('exit 1');
+    await program.parseAsync(
+      ['init', vault, '--from-repo', 'https://github.com/acme/widget.git', '--keep-clone'],
+      { from: 'user' },
+    );
 
-    const output = printed.join('\n');
-    expect(output).toContain('Failed to clone repository');
-    expect(output).toContain('github.com/me/typo');
-    expect(output).not.toContain('fake-token-for-test');
+    const gitConfig = readFileSync(join(vault, '.wikimem-clone-tmp', '.git', 'config'), 'utf-8');
+    expect(gitConfig).toContain('https://github.com/acme/widget.git');
+    expect(gitConfig).not.toContain(FAKE_TOKEN);
   });
 });

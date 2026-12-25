@@ -15,9 +15,11 @@ const args = process.argv.slice(2);
 let vault = process.cwd();
 
 for (let i = 0; i < args.length; i++) {
-  const next = args[i + 1];
-  if (args[i] === '--vault' && next) {
-    vault = resolve(next);
+  const arg = args[i] ?? '';
+  // Both forms work, as in `wikimem mcp`: --vault <path> and --vault=<path>
+  const value = arg.startsWith('--vault=') ? arg.slice('--vault='.length) : arg === '--vault' ? args[i + 1] : undefined;
+  if (value) {
+    vault = resolve(value);
     break;
   }
 }

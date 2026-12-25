@@ -18,7 +18,7 @@ const SUPPORTED_EXTENSIONS = new Set([
   '.mp4', '.mov', '.avi', '.mkv', '.webm',
   '.ts', '.js', '.py', '.go', '.rs', '.java', '.c', '.cpp', '.h', '.rb', '.php', '.swift', '.kt',
   '.sh', '.bash', '.zsh',
-  '.toml', '.ini', '.cfg', '.env',
+  '.toml', '.ini', '.cfg',
   '.sql', '.graphql',
 ]);
 
@@ -34,7 +34,7 @@ const TYPE_LABELS: Record<string, string> = {
   '.java': 'Code', '.c': 'Code', '.cpp': 'Code', '.h': 'Code', '.rb': 'Code',
   '.php': 'Code', '.swift': 'Code', '.kt': 'Code',
   '.sh': 'Script', '.bash': 'Script', '.zsh': 'Script',
-  '.toml': 'Config', '.ini': 'Config', '.cfg': 'Config', '.env': 'Config',
+  '.toml': 'Config', '.ini': 'Config', '.cfg': 'Config',
   '.sql': 'SQL', '.graphql': 'GraphQL',
 };
 
@@ -44,7 +44,7 @@ const SKIP_DIRS = new Set([
   '.obsidian', '.vscode', '.idea', 'vendor', 'target',
 ]);
 
-export function scanFolder(folderPath: string, maxFiles = 500): ScanResult {
+export function scanFolder(folderPath: string, maxFiles = 500, maxBytes = 50 * 1024 * 1024): ScanResult {
   const resolved = resolve(folderPath);
   const files: string[] = [];
   const byType: Record<string, number> = {};
@@ -55,7 +55,7 @@ export function scanFolder(folderPath: string, maxFiles = 500): ScanResult {
       const entries = readdirSync(dir);
       for (const entry of entries) {
         if (files.length >= maxFiles) return;
-        if (entry.startsWith('.') && entry !== '.env') continue;
+        if (entry.startsWith('.')) continue; // .env too: its keys must not reach the LLM
         if (SKIP_DIRS.has(entry)) continue;
 
         const full = join(dir, entry);
@@ -63,7 +63,7 @@ export function scanFolder(folderPath: string, maxFiles = 500): ScanResult {
           const stat = statSync(full);
           if (stat.isDirectory()) {
             walk(full, depth + 1);
-          } else if (stat.isFile() && stat.size > 0 && stat.size < 50 * 1024 * 1024) {
+          } else if (stat.isFile() && stat.size > 0 && stat.size < maxBytes) {
             const ext = extname(entry).toLowerCase();
             if (SUPPORTED_EXTENSIONS.has(ext) || ext === '') {
               files.push(full);

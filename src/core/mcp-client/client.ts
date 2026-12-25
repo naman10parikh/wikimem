@@ -156,10 +156,46 @@ function deriveLabel(mcpUrl: string, override?: string): string {
   }
 }
 
+/** Read a `text/event-stream` body until the JSON-RPC reply to request `id` arrives. */
+async function readSseReply(res: Response, id: number): Promise<unknown> {
+  const reader = res.body?.getReader();
+  if (!reader) throw new Error('MCP event stream had no body');
+  const decoder = new TextDecoder();
+  let buffer = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    buffer += decoder.decode(value, { stream: !done });
+    if (done) buffer += '\n\n';
+    const events = buffer.split(/\r?\n\r?\n/);
+    buffer = events.pop() ?? '';
+    for (const event of events) {
+      const data = event
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith('data:'))
+        .map((line) => line.slice(5))
+        .join('\n');
+      let message: { id?: unknown; result?: unknown; error?: unknown } | null;
+      try {
+        message = JSON.parse(data) as typeof message;
+      } catch {
+        continue; // keep-alive or non-JSON frame
+      }
+      // Progress frames and notifications can come first; only our reply counts.
+      if (message?.id === id && (message.result !== undefined || message.error !== undefined)) {
+        await reader.cancel().catch(() => undefined);
+        return message;
+      }
+    }
+    if (done) throw new Error('MCP event stream ended without a reply');
+  }
+}
+
 export class McpClient {
   private readonly vaultRoot: string;
   private readonly clientName: string;
   private readonly defaultScope?: string;
+  /** Refreshes in flight, by canonical URL. A refresh token works only once. */
+  private readonly refreshing = new Map<string, Promise<McpClientTokenEntry>>();
 
   constructor(opts: McpClientOptions) {
     this.vaultRoot = opts.vaultRoot;
@@ -233,7 +269,9 @@ export class McpClient {
       scope,
       resource: discovery.canonicalResource,
     });
-    const authorizeUrl = `${discovery.asm.authorization_endpoint}?${qs.toString()}`;
+    // RFC 6749 §3.1: the endpoint may already carry a query, which must be kept
+    const endpoint = discovery.asm.authorization_endpoint;
+    const authorizeUrl = `${endpoint}${endpoint.includes('?') ? '&' : '?'}${qs.toString()}`;
 
     return {
       authorizeUrl,
@@ -297,6 +335,14 @@ export class McpClient {
   /** Force a refresh using the stored refresh_token. Rotates the pair. */
   async refresh(mcpUrl: string): Promise<McpClientTokenEntry> {
     const canonical = canonicalizeResource(mcpUrl);
+    const running = this.refreshing.get(canonical);
+    if (running) return running;
+    const started = this.rotateTokens(canonical).finally(() => this.refreshing.delete(canonical));
+    this.refreshing.set(canonical, started);
+    return started;
+  }
+
+  private async rotateTokens(canonical: string): Promise<McpClientTokenEntry> {
     const existing = getTokenEntry(this.vaultRoot, canonical);
     if (!existing) throw new NotConnectedError(canonical);
     if (!existing.refresh_token) {
@@ -388,7 +434,9 @@ export class McpClient {
     const json = (await res.json()) as Record<string, unknown>;
     const access = json['access_token'];
     const tokenType = json['token_type'];
-    const expiresIn = json['expires_in'];
+    // Optional in RFC 6749 §5.1. With no stated lifetime, keep using the token
+    // for up to a year; a 401 still triggers a refresh in jsonRpc().
+    const expiresIn = json['expires_in'] == null ? 365 * 24 * 60 * 60 : json['expires_in'];
     if (typeof access !== 'string' || typeof tokenType !== 'string' || typeof expiresIn !== 'number') {
       throw new Error(`Malformed token response from ${tokenEndpoint}`);
     }
@@ -424,9 +472,10 @@ export class McpClient {
       entry = await this.refresh(canonical);
     }
 
+    const id = Math.floor(Math.random() * 1e9);
     const body = JSON.stringify({
       jsonrpc: '2.0',
-      id: Math.floor(Math.random() * 1e9),
+      id,
       method,
       ...(params !== undefined ? { params } : {}),
     });
@@ -436,7 +485,8 @@ export class McpClient {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Accept: 'application/json',
+          // Streamable HTTP servers require both and may pick either.
+          Accept: 'application/json, text/event-stream',
           Authorization: `Bearer ${accessToken}`,
         },
         body,
@@ -461,7 +511,8 @@ export class McpClient {
     // Some servers answer notifications with 204 — treat as empty result.
     if (res.status === 204) return {} as T;
 
-    const json = (await res.json()) as {
+    const isSse = (res.headers.get('content-type') ?? '').toLowerCase().includes('text/event-stream');
+    const json = (isSse ? await readSseReply(res, id) : await res.json()) as {
       result?: T;
       error?: { code: number; message: string; data?: unknown };
     };

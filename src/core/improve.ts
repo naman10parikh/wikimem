@@ -109,19 +109,21 @@ export async function improveWiki(
     }
   }
 
+  const appliedCount = actions.filter((a) => a.applied).length;
+
   appendLog(
     config.logPath,
     `improve | score ${score}/100`,
-    `${actions.length} improvement(s) ${options.dryRun ? 'proposed' : 'applied'}. Dimensions: ${JSON.stringify(dimensions)}`,
+    `${options.dryRun ? actions.length : appliedCount} improvement(s) ${options.dryRun ? 'proposed' : 'applied'}. Dimensions: ${JSON.stringify(dimensions)}`,
   );
 
-  if (!options.dryRun && actions.length > 0) {
+  if (appliedCount > 0) {
     try {
       const { autoCommit } = await import('./git.js');
       await autoCommit(
         config.root,
         'improve',
-        `${actions.length} improvements applied (score ${score}/100)`,
+        `${appliedCount} improvements applied (score ${score}/100)`,
         `Dimensions: ${JSON.stringify(dimensions)}`,
       );
     } catch {
@@ -131,7 +133,7 @@ export async function improveWiki(
     // Record history snapshot for time-lapse
     try {
       const { recordSnapshot } = await import('./history.js');
-      recordSnapshot(config, 'improve', `Improved wiki: score ${score}/100, ${actions.length} actions applied`);
+      recordSnapshot(config, 'improve', `Improved wiki: score ${score}/100, ${appliedCount} actions applied`);
     } catch {
       // History recording is optional
     }
@@ -208,6 +210,17 @@ async function proposeImprovements(
 // when the scorer was unified with observer.scorePage() (CP117). Those dimensions
 // are now derived from the per-page breakdown fields in scorePage output.
 
+/** The first sentence of a page's text, on one line and without its headings, for the summary field */
+function firstSentenceOf(markdown: string): string {
+  const prose = markdown
+    .split('\n')
+    .filter((line) => !/^\s*#{1,6}\s/.test(line))
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return (prose.split(/[.!?]\s/)[0] ?? '').substring(0, 120);
+}
+
 async function applyAction(
   action: ImproveAction,
   config: VaultConfig,
@@ -236,25 +249,27 @@ async function applyAction(
             const updatedIndex = indexContent + `\n- [[${linkTitle}]]\n`;
             writeFileSync(config.indexPath, updatedIndex, 'utf-8');
           }
+        } else {
+          throw new Error('No index.md to link the orphan page from');
         }
+      } else {
+        throw new Error('A general suggestion: a person has to choose the links');
       }
       break;
     }
     case 'cleanup': {
       const pageMatch = action.description.match(/to: (.+)$/);
+      if (!pageMatch?.[1]) throw new Error('A person has to expand or remove this page');
       if (pageMatch?.[1]) {
         const targetPath = pageMatch[1];
         // If the description contains a file path, apply directly
         if (existsSync(targetPath)) {
-          try {
-            const page = readWikiPage(targetPath);
-            if (!page.frontmatter['summary']) {
-              const firstSentence = page.content.split(/[.!?]\s/)[0] ?? '';
-              page.frontmatter['summary'] = firstSentence.substring(0, 120);
-              writeWikiPage(targetPath, page.content, page.frontmatter);
-            }
-          } catch {
-            // Skip unreadable pages
+          const page = readWikiPage(targetPath);
+          if (!page.frontmatter['summary']) {
+            const summary = firstSentenceOf(page.content);
+            if (!summary) throw new Error(`No text to summarize in ${targetPath}`);
+            page.frontmatter['summary'] = summary;
+            writeWikiPage(targetPath, page.content, page.frontmatter);
           }
         } else {
           // Fallback: match by title across all pages
@@ -263,8 +278,7 @@ async function applyAction(
             try {
               const page = readWikiPage(pagePath);
               if (page.title === targetPath && !page.frontmatter['summary']) {
-                const firstSentence = page.content.split(/[.!?]\s/)[0] ?? '';
-                page.frontmatter['summary'] = firstSentence.substring(0, 120);
+                page.frontmatter['summary'] = firstSentenceOf(page.content);
                 writeWikiPage(pagePath, page.content, page.frontmatter);
               }
             } catch {
@@ -310,7 +324,7 @@ async function applyAction(
       ], { maxTokens: 600, temperature: 0.3 });
 
       const today = new Date().toISOString().split('T')[0];
-      const summary = resp.content.split(/[.!?]\s/)[0]?.substring(0, 120) ?? '';
+      const summary = firstSentenceOf(resp.content);
       const fm: Record<string, unknown> = {
         title: missingTitle,
         type: 'concept',

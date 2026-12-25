@@ -35,7 +35,10 @@ function globMatch(filePath: string, root: string, pattern: string): boolean {
 }
 
 function isExcluded(filePath: string, connector: ConnectorConfig): boolean {
-  if (!relative(connector.path, filePath)) return false; // the connector's own folder
+  const inside = relative(connector.path, filePath);
+  if (!inside) return false; // the connector's own folder
+  // Hidden files and folders hold settings and secrets (.wikimem/tokens.json), not sources
+  if (/(^|[\\/])\./.test(inside)) return true;
   return (connector.excludeGlobs ?? DEFAULT_EXCLUDE_GLOBS).some((g) => globMatch(filePath, connector.path, g));
 }
 
@@ -130,12 +133,24 @@ export class ConnectorManager extends EventEmitter {
     if (w) { void w.close(); this.watchers.delete(id); }
   }
 
+  /**
+   * The vault's own files, seen by a connector on a folder that holds the vault. Reading them would feed the wiki to itself.
+   * A connector placed inside one of them (RSS uses raw/) still sees its files.
+   */
+  private isVaultFile(filePath: string, connector: ConnectorConfig): boolean {
+    const holds = (parent: string, child: string): boolean => !/^\.\.([\\/]|$)/.test(relative(parent, child));
+    return ['wiki', 'raw', 'AGENTS.md', 'config.yaml']
+      .map((name) => join(this.vaultRoot, name))
+      .some((own) => holds(own, filePath) && !holds(own, connector.path));
+  }
+
   startWatcher(connector: ConnectorConfig) {
     if (this.watchers.has(connector.id)) return;
     if (!existsSync(connector.path)) return;
 
     // chokidar 4 compares ignored strings with the whole path, so the globs are matched here
-    const ignored = (filePath: string): boolean => isExcluded(filePath, connector);
+    const ignored = (filePath: string): boolean =>
+      isExcluded(filePath, connector) || this.isVaultFile(filePath, connector);
 
     const watcher = chokidar.watch(connector.path, {
       ignored,
@@ -161,7 +176,7 @@ export class ConnectorManager extends EventEmitter {
 
   startAllWatchers() {
     for (const c of this.connectors.values()) {
-      if (c.autoSync && c.status !== 'error') {
+      if (c.autoSync) { // also after an error: one failed file must not end auto-sync
         this.startWatcher(c);
       }
     }
@@ -198,7 +213,7 @@ export class ConnectorManager extends EventEmitter {
         for (const entry of entries) {
           if (IGNORED.has(entry.name)) continue;
           const fullPath = join(dir, entry.name);
-          if (isExcluded(fullPath, connector)) continue;
+          if (isExcluded(fullPath, connector) || this.isVaultFile(fullPath, connector)) continue;
           if (entry.isDirectory()) {
             walk(fullPath, depth + 1);
           } else if (entry.isFile()) {

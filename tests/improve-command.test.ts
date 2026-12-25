@@ -50,7 +50,7 @@ describe('improve command', () => {
 
     const line = lines.find((l) => l.includes('Create missing page'));
     expect(line).toBeDefined();
-    expect(line).toContain('[failed]');
+    expect(line).toContain('[not applied]');
     expect(line).not.toContain('[applied]');
   });
 });

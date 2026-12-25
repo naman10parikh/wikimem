@@ -6,6 +6,8 @@
   "tos_uri": "https://wikimem.dev/terms",
   "policy_uri": "https://wikimem.dev/privacy",
   "redirect_uris": [
+    "http://localhost:3141/api/mcp-client/callback",
+    "http://127.0.0.1:3141/api/mcp-client/callback",
     "http://127.0.0.1:3456/api/mcp-client/callback",
     "http://localhost:3456/api/mcp-client/callback",
     "http://127.0.0.1:4567/api/mcp-client/callback"

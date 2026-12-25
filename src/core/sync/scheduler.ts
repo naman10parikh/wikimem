@@ -53,17 +53,17 @@ export class SyncScheduler extends EventEmitter {
     return SCHEDULE_PRESETS[schedule] ?? schedule;
   }
 
-  /** Schedule a provider sync on a cron pattern */
-  schedule(provider: string, cronPattern: string): void {
-    // Unschedule existing job for this provider
-    this.unschedule(provider);
-
+  /** Schedule a provider sync on a cron pattern. Returns false, and keeps the current job, if the pattern is invalid */
+  schedule(provider: string, cronPattern: string): boolean {
     const resolved = this.resolveCron(cronPattern);
 
     if (!cron.validate(resolved)) {
       console.log(`[SyncScheduler] Invalid cron pattern for ${provider}: ${resolved}`);
-      return;
+      return false;
     }
+
+    // Unschedule existing job for this provider
+    this.unschedule(provider);
 
     console.log(`[SyncScheduler] Scheduling ${provider} sync: ${resolved}`);
 
@@ -72,6 +72,7 @@ export class SyncScheduler extends EventEmitter {
     }, { scheduled: true });
 
     this.jobs.set(provider, { provider, pattern: resolved, task });
+    return true;
   }
 
   /** Remove a scheduled sync */
@@ -109,7 +110,9 @@ export class SyncScheduler extends EventEmitter {
       try {
         const connectors = JSON.parse(readFileSync(connectorsPath, 'utf-8')) as ConnectorConfig[];
         for (const c of connectors) {
-          if (c.syncSchedule && c.type) scheduleMap.set(c.type, c.syncSchedule);
+          // RSS needs no token, and each feed has its own schedule
+          if (c.syncSchedule && c.type === 'rss') this.schedule(`rss:${c.id}`, c.syncSchedule);
+          else if (c.syncSchedule && c.type) scheduleMap.set(c.type, c.syncSchedule);
         }
       } catch { console.log('[SyncScheduler] Failed to parse connectors config'); }
     }
@@ -141,8 +144,10 @@ export class SyncScheduler extends EventEmitter {
     this.emit('sync-start', provider);
 
     try {
-      const { syncProvider: doSync } = await import('./index.js');
-      const result = await doSync(provider, this.vaultRoot);
+      const { syncProvider: doSync, syncRssConnector } = await import('./index.js');
+      const result = provider.startsWith('rss:')
+        ? await syncRssConnector(provider.slice('rss:'.length), this.vaultRoot)
+        : await doSync(provider, this.vaultRoot);
 
       if (result.errors.length > 0) {
         console.log(`[SyncScheduler] ${provider} sync completed with ${result.errors.length} error(s)`);

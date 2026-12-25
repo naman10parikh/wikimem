@@ -73,6 +73,7 @@ function sanitizeFilename(raw: string): string {
 }
 
 function errorHint(status: number, message: string): string {
+  if (status === 0) return `Network error: ${message}`;
   if (status === 401) return 'Token expired — re-authenticate with Google OAuth';
   if (status === 403) return 'Insufficient permissions — ensure drive.readonly scope';
   if (status === 429) return 'Rate limited — try again later';
@@ -85,26 +86,39 @@ function recentTimestamp(): string {
   return d.toISOString();
 }
 
+/** Status 0: the request failed before a full answer arrived */
+function networkError(err: unknown): FetchErr {
+  return { ok: false, status: 0, message: err instanceof Error ? err.message : String(err) };
+}
+
 async function driveFetch<T>(url: string, token: string): Promise<FetchResult<T>> {
-  const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    return { ok: false, status: res.status, message: body };
+  try {
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      return { ok: false, status: res.status, message: body };
+    }
+    return { ok: true, data: (await res.json()) as T };
+  } catch (err: unknown) {
+    return networkError(err);
   }
-  return { ok: true, data: (await res.json()) as T };
 }
 
 async function driveFetchText(url: string, token: string): Promise<FetchResult<string>> {
-  const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    return { ok: false, status: res.status, message: body };
+  try {
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      return { ok: false, status: res.status, message: body };
+    }
+    return { ok: true, data: await res.text() };
+  } catch (err: unknown) {
+    return networkError(err);
   }
-  return { ok: true, data: await res.text() };
 }
 
 async function listFiles(
@@ -129,6 +143,9 @@ async function listFiles(
     const queryParts = [`modifiedTime > '${since}'`, 'trashed = false'];
     if (folderId) {
       queryParts.push(`'${folderId}' in parents`);
+      // The folder may be in a shared drive, and Drive leaves those items out unless asked
+      params.set('supportsAllDrives', 'true');
+      params.set('includeItemsFromAllDrives', 'true');
     }
     if (queryFilter) {
       queryParts.push(`name contains '${queryFilter.replace(/'/g, "\\'")}'`);
@@ -176,7 +193,7 @@ async function downloadFile(
   fileId: string,
 ): Promise<{ content: string | null; error: string | null }> {
   const result = await driveFetchText(
-    `${API}/files/${fileId}?alt=media`,
+    `${API}/files/${fileId}?alt=media&supportsAllDrives=true`,
     token,
   );
   if (!result.ok) {

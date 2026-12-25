@@ -1,5 +1,5 @@
 /** Discord Sync — fetches guilds, channels, messages via bot token and writes raw markdown for ingest. */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   Client,
@@ -69,15 +69,19 @@ async function createBotClient(botToken: string): Promise<Client> {
     ],
   });
   await client.login(botToken);
-  await new Promise<void>((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      reject(new Error('Discord client failed to become ready within 15s'));
-    }, 15_000);
-    client.once('ready', () => {
-      clearTimeout(timeout);
-      resolve();
+  // A bot in no servers is ready before login() resolves, so its ready event has already gone by
+  if (!client.isReady()) {
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        client.destroy().catch(() => {}); // the caller never gets this client, so close it here
+        reject(new Error('Discord client failed to become ready within 15s'));
+      }, 15_000);
+      client.once('ready', () => {
+        clearTimeout(timeout);
+        resolve();
+      });
     });
-  });
+  }
   return client;
 }
 
@@ -175,6 +179,19 @@ function formatMessage(msg: Message, guild: Guild): string {
   }
   lines.push('', '---', '');
   return lines.join('\n');
+}
+
+/** Messages an earlier run today wrote that are older than this run's window, so rewriting the file keeps them. */
+function readOlderMessages(path: string, beforeIso: string): Array<{ iso: string; text: string }> {
+  if (!existsSync(path)) return [];
+  return readFileSync(path, 'utf-8')
+    .split(/^(?=\*\*@.+\*\* \(\d{4}-\d{2}-\d{2}T[\d:.]+Z\):$)/m)
+    .slice(1)
+    .map((block) => ({
+      iso: /^\*\*@.+\*\* \((\S+)\):/.exec(block)?.[1] ?? '',
+      text: `${block.trimEnd()}\n`,
+    }))
+    .filter((m) => m.iso !== '' && m.iso < beforeIso);
 }
 
 export async function previewDiscord(options: DiscordSyncOptions): Promise<SyncPreviewResult> {
@@ -343,6 +360,10 @@ export async function syncDiscord(options: DiscordSyncOptions): Promise<Platform
         const chronological = [...withinSince].reverse();
         const firstIso = new Date(chronological[0]?.createdTimestamp ?? Date.now()).toISOString();
 
+        const filename = `discord-${sanitizeFilename(guild.name)}-${sanitizeFilename(channel.name)}-${channel.id}.md`;
+        const outPath = join(outDir, filename);
+        const older = readOlderMessages(outPath, firstIso);
+
         const lines = [
           frontmatterBlock({
             title: `Discord — ${guild.name} — #${channel.name}`,
@@ -351,19 +372,19 @@ export async function syncDiscord(options: DiscordSyncOptions): Promise<Platform
             guild_id: guild.id,
             channel: channel.name,
             channel_id: channel.id,
-            created: firstIso,
-            message_count: chronological.length,
+            created: older[0]?.iso ?? firstIso,
+            message_count: older.length + chronological.length,
             tags: ['discord', 'chat'],
           }),
           `# #${channel.name} — ${guild.name}`,
           '',
+          ...older.map((m) => m.text),
         ];
         for (const msg of chronological) {
           lines.push(formatMessage(msg, guild));
         }
 
-        const filename = `discord-${sanitizeFilename(guild.name)}-${sanitizeFilename(channel.name)}.md`;
-        writeFileSync(join(outDir, filename), lines.join('\n'));
+        writeFileSync(outPath, lines.join('\n'));
         filesWritten++;
       }
     }
