@@ -7,19 +7,24 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/block-dangerous-commands.cjs\""
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/block-dangerous-commands.cjs\"",
+            "timeout": 5
           }
         ]
       },
       {
-        "matcher": "Read|Edit|Write|Bash",
+        "matcher": "Read|Edit|Write|Bash|Grep|NotebookEdit",
         "hooks": [
           {
             "type": "command",
-            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/protect-secrets.cjs\""
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/protect-secrets.cjs\"",
+            "timeout": 5
           }
         ]
       }
     ]
-  }
+  },
+  "claudeMdExcludes": [
+    "**/.claude/rules/steps/**"
+  ]
 }

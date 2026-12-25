@@ -1,0 +1,51 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { improveWiki } from '../src/core/improve.js';
+import { getVaultConfig, readWikiPage, writeWikiPage } from '../src/core/vault.js';
+import type { LLMProvider } from '../src/providers/types.js';
+
+describe('improve', () => {
+  let root: string;
+
+  // A temporary folder outside this repository: improve commits when its vault is inside a git repository
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'wikimem-improve-'));
+    mkdirSync(join(root, 'wiki'), { recursive: true });
+    mkdirSync(join(root, 'raw'), { recursive: true });
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it('titles a page made for a broken link with the link, not the lint message', async () => {
+    const prompts: string[] = [];
+    const provider: LLMProvider = {
+      name: 'stub',
+      async chat(messages) {
+        prompts.push(messages.map((m) => m.content).join('\n'));
+        return { content: 'It finds near neighbours.', model: 'stub', tokensUsed: { input: 0, output: 0 } };
+      },
+      async isAvailable() {
+        return true;
+      },
+    };
+    const config = getVaultConfig(root);
+    writeWikiPage(join(config.wikiDir, 'notes.md'), 'We compared [[Vector Search|vectors]] with keywords.', {
+      title: 'Notes',
+      summary: 'Notes on search',
+    });
+
+    // A threshold above 100 makes improve act whatever the score is
+    await improveWiki(config, provider, { threshold: 101, dryRun: false });
+
+    const created = join(config.wikiDir, 'concepts', 'vector-search.md');
+    expect(existsSync(created)).toBe(true);
+    expect(readWikiPage(created).title).toBe('Vector Search');
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain('Create a wiki page for "Vector Search".');
+    expect(prompts[0]).toContain('From "Notes"');
+  });
+});

@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, cpSync, rmSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, cpSync, rmSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import type { VaultConfig } from './vault.js';
 import { listWikiPages } from './vault.js';
@@ -107,29 +107,34 @@ export function recordSnapshot(
 }
 
 export function restoreSnapshot(config: VaultConfig, snapshotId: string): { restored: boolean; message: string } {
+  const entry = readHistoryLog(config).entries.find((e) => e.id === snapshotId);
   const snapDir = snapshotDir(config, snapshotId);
-  if (!existsSync(snapDir)) {
+  if (!entry || !existsSync(snapDir)) {
     return { restored: false, message: `Snapshot ${snapshotId} not found` };
   }
 
-  recordSnapshot(config, 'restore', `Pre-restore backup before restoring to ${snapshotId}`);
-
-  const wikiDir = config.wikiDir;
-  function clearDir(dir: string): void {
-    if (!existsSync(dir)) return;
-    for (const entry of readdirSync(dir)) {
-      const full = join(dir, entry);
-      const stat = statSync(full);
-      if (stat.isDirectory()) {
-        clearDir(full);
-      } else {
-        rmSync(full);
-      }
-    }
+  // Check the whole snapshot before touching wiki/
+  const missing = entry.filesChanged.filter((rel) => !existsSync(join(snapDir, rel)));
+  if (missing.length > 0) {
+    return {
+      restored: false,
+      message: `Snapshot ${snapshotId} is incomplete (${missing.length} page(s) missing). Nothing was changed.`,
+    };
   }
-  clearDir(wikiDir);
 
-  cpSync(snapDir, config.root, { recursive: true });
+  const backup = recordSnapshot(config, 'restore', `Pre-restore backup before restoring to ${snapshotId}`);
+
+  // Remove only the pages the backup holds; other files in wiki/ (images, unreadable pages) stay
+  for (const rel of backup.filesChanged) {
+    rmSync(join(config.wikiDir, rel));
+  }
+
+  // Snapshot paths are relative to wiki/, so the pages go back there, not to the vault root
+  for (const rel of entry.filesChanged) {
+    const destPath = join(config.wikiDir, rel);
+    mkdirSync(join(destPath, '..'), { recursive: true });
+    cpSync(join(snapDir, rel), destPath);
+  }
 
   recordSnapshot(config, 'restore', `Restored wiki to snapshot ${snapshotId}`);
 

@@ -110,12 +110,12 @@ Add one file, folder, or URL to the wiki. Detects type automatically:
 
 13 supported file types: md, txt, html, pdf, docx, xlsx, csv, pptx, mp3, mp4, png, jpg, webp.
 
-### `/wikimem-add-source <path>` (incremental — for repeat ingests)
+### `wikimem add-source <path>` (a CLI command, not a slash command; incremental — for repeat ingests)
 
 After the first `ingest`, use `add-source` to only ingest NEW or CHANGED files. Uses mtime + sha256 manifest at `.wikimem-manifest.json`. Perfect for folders that change daily.
 
 ```bash
-/wikimem-add-source ~/Downloads/   # only ingest new/changed files since last run
+wikimem add-source ~/Downloads/   # only ingest new/changed files since last run
 ```
 
 ### `/wikimem-ask <question>`
@@ -155,14 +155,14 @@ Runs the self-improvement loop. Observer reads the wiki, scores each page on 5 d
 
 ```bash
 /wikimem-improve                  # one manual run
-/wikimem-improve --schedule cron  # register as a cron job (daily 3am local)
+# nightly: use the cron line in the wikimem-observer skill; this command has no schedule option
 ```
 
 ## The Three Automations (chairman #77 core moat)
 
 1. **Ingestion** — `/wikimem-sync` scheduled + `/wikimem-ingest` on demand = raw sources flow in
 2. **Pipeline** — detect new raw → extract → dedup → lint → save as wiki page (fully LLM-driven, editable prompts at `Settings → Automations → Pipeline`)
-3. **Open-endedness / Observer** — nightly self-evolution; writes one commit per run; user can accept/reject via time-lapse restore
+3. **Open-endedness / Observer** — nightly self-evolution; writes one commit per run; in a git vault the user can undo that commit (see the `wikimem-observer` skill, step 5)
 
 ## Advanced — WikiMem as a Claude Custom Connector (MCP OAuth 2.1)
 

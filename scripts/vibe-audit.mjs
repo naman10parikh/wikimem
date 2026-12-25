@@ -1,15 +1,18 @@
 #!/usr/bin/env node
 /**
  * CEO vibe-audit script — screenshots every WikiMem surface + captures console errors.
- * Runs against localhost:3456. Writes to $WIKIMEM_AUDIT_OUT, or screenshots/wikimem-audit under the current folder.
+ * Runs against localhost:3456, or the port in $WIKIMEM_AUDIT_PORT.
+ * Writes to $WIKIMEM_AUDIT_OUT, or screenshots/wikimem-audit under the current folder.
+ * Exits 1 when a surface fails or logs a console error.
  * Usage: node scripts/vibe-audit.mjs [round-tag]
  */
 import { chromium } from 'playwright';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { auditBaseUrl, auditExitCode } from './vibe-audit-result.mjs';
 
 const OUT = process.env.WIKIMEM_AUDIT_OUT ?? 'screenshots/wikimem-audit';
-const BASE = 'http://localhost:3456';
+const BASE = auditBaseUrl(process.env);
 const round = process.argv[2] || `r${Date.now().toString().slice(-4)}`;
 
 if (!existsSync(OUT)) await mkdir(OUT, { recursive: true });
@@ -332,3 +335,5 @@ for (const r of report) {
   }
   if (r.err) console.log(`[${r.id}] FAILED: ${r.err}`);
 }
+
+process.exitCode = auditExitCode(summary);

@@ -38,7 +38,7 @@ Do **not** invoke for: ephemeral chat memory, scratch work, or answering a quest
    | Source | Command |
    |--------|---------|
    | One file or folder, first time | `wikimem ingest <path> --vault "$VAULT" --verbose` |
-   | A URL (untrusted remote HTML) | `wikimem scrape <url> --vault "$VAULT"`, then `wikimem ingest` |
+   | A URL you trust | `wikimem ingest <url> --vault "$VAULT"` (`scrape` takes no URL; it reads `sources:` in `config.yaml`) |
    | A folder that changes over time | `wikimem add-source <path> --vault "$VAULT"` (incremental) |
    | Untrusted URL you want isolated | `wikimem sandbox-run --vault "$VAULT" --url <url>` (fetch+clean in an E2B microVM), then `wikimem ingest` |
 
@@ -74,7 +74,7 @@ Always end by stating: pages added, any dedup/merge, new orphan count, and the s
 
 ## Anti-patterns
 
-- Ingesting a remote URL's raw HTML on the host when it's untrusted — prefer `wikimem scrape` (markup-stripped) or `wikimem sandbox-run` (isolated microVM).
+- Ingesting a remote URL's raw HTML on the host when it's untrusted — use `wikimem sandbox-run` (isolated microVM).
 - Re-running full `ingest` on a folder that only changed by one file — use `add-source`.
 - Declaring success without running `wikimem status` to confirm the vault actually grew.
 

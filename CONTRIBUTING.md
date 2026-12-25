@@ -134,7 +134,7 @@ test: add E2E tests for ingest pipeline
 
 1. Create a feature branch: `git checkout -b feat/your-feature`
 2. Make your changes
-3. Run `pnpm build && pnpm test` &mdash; both must pass
+3. Run `pnpm lint && pnpm build && pnpm test && pnpm eval` &mdash; all must pass
 4. Write a clear PR description explaining what and why
 5. Keep PRs focused &mdash; one feature or fix per PR
 

@@ -55,17 +55,13 @@ Alternatively, use the search+read+synthesise pattern manually:
 
 ```bash
 # File the answer back as a synthesis page
-wikimem ask "What patterns did we find?" --file-back
-
-# Use semantic search instead of BM25
-wikimem ask "Compare memory approaches" --search-mode semantic
-
-# JSON output
-wikimem ask "What is X?" --json
+wikimem ask "What patterns did we find?" --file
 ```
+
+Semantic search is only in the MCP tool: `wikimem_ask({ question: "...", searchMode: "semantic" })`.
 
 ## Tips
 
 - Questions work best when they match topics in ingested content
-- For fuzzy/semantic questions, use `--search-mode semantic`
-- Use `--file-back` to build up a synthesis layer over time
+- For fuzzy/semantic questions, use the MCP tool with `searchMode: "semantic"`
+- Use `--file` (or `fileBack: true` in the MCP tool) to build up a synthesis layer over time

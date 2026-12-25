@@ -27,29 +27,34 @@ Do **not** invoke to add new content (that is `wikimem-ingest-pipeline`) or to a
    VAULT=$(find . -name "AGENTS.md" -maxdepth 3 | head -1 | xargs dirname 2>/dev/null || echo ".")
    ```
 
-2. **Always observe before improving (read-only, $0):** get the report first so the user sees the diagnosis before any spend or change.
+2. **Always observe before improving (edits no page; up to 11 small LLM calls if `ANTHROPIC_API_KEY` is set, otherwise free):** get the report first so the user sees the diagnosis before any spend or change.
    ```bash
-   wikimem observe --vault "$VAULT" --max-pages 100        # scores + orphans + gaps, no writes
+   wikimem observe --vault "$VAULT" --max-pages 100        # scores + orphans + gaps, edits no page
    wikimem observe --vault "$VAULT" --json                  # same, machine-readable
    ```
 
 3. **Present the diagnosis** — avg score, weak pages (< 60%), orphans, knowledge gaps, top recurring issues. THEN ask before spending: "Auto-improve the N weakest pages? (uses LLM, budget-capped)".
 
-4. **Improve, budget-first, on approval.** Two equivalent entry points:
+4. **Improve, budget-first, on approval.** Two different commands: `observe --improve` rewrites weak pages; `improve` acts on lint findings.
    ```bash
    # Observer with auto-improve, hard budget + page caps (preferred — explicit caps)
    wikimem observe --vault "$VAULT" --improve --max-improvements 5 --budget 0.50
 
-   # Council-style improve against a quality threshold
-   wikimem improve --vault "$VAULT" --threshold 80          # dry preview first:
-   wikimem improve --vault "$VAULT" --threshold 80 --dry-run
+   # Link orphans, add missing summaries, write missing pages; does nothing at or above the threshold
+   wikimem improve --vault "$VAULT" --threshold 80 --dry-run   # 1. preview; only adds a line to wiki/log.md
+   wikimem improve --vault "$VAULT" --threshold 80             # 2. only after approval; it has no budget flag
    ```
-   Each improve run writes **one** commit — keep it that way so it stays reviewable.
+   In a vault that is a git repository, each run writes **one** commit. Keep it that way so it stays reviewable. `wikimem init` does not create the repository. Without one there is no safe undo, so set it up first, with the person's OK, and keep `raw/` and `config.yaml` out of it.
 
 5. **Show the delta and offer to accept/reject:**
    ```bash
    wikimem status --vault "$VAULT"     # new avg score, orphans resolved
-   wikimem history --vault "$VAULT"    # the Observer's commit; revert if unwanted
+   git -C "$VAULT" log --oneline -5    # find the Observer's commit, then: git -C "$VAULT" show <commit>
+   # Undo only if the person asks. The run commits everything that was pending, so this also drops edits that were
+   # not committed before the run, and any later edits in wiki/. Commit the person's own edits before step 4.
+   # It does not delete pages the run created; list those from `git show --stat <commit>`:
+   git -C "$VAULT" checkout <commit>~1 -- wiki
+   # Prefer git to `wikimem history restore`, which replaces every page in wiki/ (it saves a backup snapshot first).
    ```
 
 ## Scheduling the nightly loop
@@ -69,7 +74,7 @@ Weak (<60%): 8    Orphans: 3    Gaps: 5    Contradictions: 1
 Top issues: missing TLDR (12), no tags (8), low wikilink density (6)
 
 [after --improve] Improved 3 pages, $0.41 spent (cap $0.50), 1 commit written.
-Accept this run, or `wikimem history` → revert?
+Accept this run, or undo it from git (step 5)?
 ```
 Always report: avg score (before→after), what was changed, dollars spent vs cap, and that one commit was written (so it's reversible).
 
@@ -78,7 +83,7 @@ Always report: avg score (before→after), what was changed, dollars spent vs ca
 - Auto-improving without showing the read-only `observe` diagnosis first.
 - Running the nightly cron without `--budget` / `--max-improvements` caps.
 - Writing more than one commit per run (breaks clean accept/reject).
-- Treating Observer output as final truth — it is a reviewable suggestion, revertible via `wikimem history`.
+- Treating Observer output as final truth — it is a reviewable suggestion, and you can undo it from git (step 5).
 
 ## Related
 

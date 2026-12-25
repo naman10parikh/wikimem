@@ -19,14 +19,14 @@ gives the agent (and any contributor) one place to learn how to prove a change i
 ## The gate (run in order)
 
 ```bash
-pnpm build          # 0 TypeScript errors
+pnpm lint           # 0 TypeScript errors (pnpm build fails on them too)
+pnpm build          # writes dist/, which the evals run
 pnpm test           # all tests pass — this is THE regression gate
 pnpm eval           # all golden tasks pass, three runs each
-wikimem --help      # CLI still responds (smoke test of the bin entry)
+node dist/index.js --help  # the CLI you just built still responds
 ```
 
-Only when all four are green is a change eligible to ship. This mirrors the inherited
-`test-before-signal` and `qa-zero-tolerance` rules in `.claude/rules/`.
+The first four are the gate in `AGENTS.md`. The last is a quick smoke test. A change ships only when all are green.
 
 ## Eval-as-immune-system
 
@@ -43,7 +43,7 @@ itself.
 - `eval/propose.mjs` — the weekly self-review: runs the golden tasks, points WikiMem at this repository's own
   notes (`brain/`) and writes proposed fixes. `.github/workflows/improve.yml` runs it every Monday and on demand;
   it never merges.
-- `scripts/vibe-audit.mjs` — the canonical live UI audit (layer 3). Captures screenshots
+- `scripts/vibe-audit.mjs` — the canonical live UI audit (layer 4). Captures screenshots
   for every route and records console errors to a JSON report.
 - `vitest.config.ts` — test runner config.
 

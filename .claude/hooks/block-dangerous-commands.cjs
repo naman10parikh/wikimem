@@ -92,20 +92,21 @@ const PATTERNS = [
   {
     level: "high",
     id: "git-force-main",
+    // The flag may come before or after the branch name. "+main" also forces.
     regex:
-      /\bgit\s+push\b(?!.+--force-with-lease).+(--force|-f)\b.+\b(main|master)\b/,
+      /\bgit\s+(?:-C\s+\S+\s+)?push\b(?:(?=[^;&|]*\s(?:--force(?![\w-])|-[a-zA-Z]*f[a-zA-Z]*(?![\w-])))(?=[^;&|]*[\s:+\/"'](?:main|master)(?=["'\s;&|]|$))|[^;&|]*\s["']?\+(?:\S*[:\/])?(?:main|master)(?=["'\s;&|]|$))/,
     reason: "force push to main/master",
   },
   {
     level: "high",
     id: "git-reset-hard",
-    regex: /\bgit\s+reset\s+--hard/,
+    regex: /\bgit\s+(?:-C\s+\S+\s+)?reset\s+--hard/,
     reason: "git reset --hard loses uncommitted work",
   },
   {
     level: "high",
     id: "git-clean-f",
-    regex: /\bgit\s+clean\s+(-\w*f|-f)/,
+    regex: /\bgit\s+(?:-C\s+\S+\s+)?clean\s+(-\w*f|-f)/,
     reason: "git clean -f deletes untracked files",
   },
   {
@@ -154,9 +155,10 @@ const PATTERNS = [
 
   // STRICT - Cautionary, context-dependent
   {
-    level: "strict",
+    level: "high",
     id: "git-force-any",
-    regex: /\bgit\s+push\b(?!.+--force-with-lease).+(--force|-f)\b/,
+    regex:
+      /\bgit\s+(?:-C\s+\S+\s+)?push\b[^;&|]*\s(?:--force(?![\w-])|-[a-zA-Z]*f[a-zA-Z]*(?![\w-]))/,
     reason: "force push (use --force-with-lease)",
   },
   {

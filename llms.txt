@@ -2,7 +2,7 @@
 
 > Self-improving memory for agents: ingest anything, query everything. A local-first Markdown wiki with a command line (`wikimem`), an MCP server (`wikimem-mcp`, 19 tools), three skills and a Claude Code plugin. Its agent employee is Codex.
 
-WikiMem turns files, links and connected apps into linked wiki pages, answers questions from them with citations, and scores and improves its own pages with an observer loop. Every vault is a folder of Markdown files, a git repository and an Obsidian vault.
+WikiMem turns files, links and connected apps into linked wiki pages, answers questions from them with citations, and scores and improves its own pages with an observer loop. Every vault is a folder of Markdown files that opens in Obsidian and can be a git repository.
 
 ## Start here
 

@@ -9,7 +9,7 @@ What Codex checks on its own, how often, and what it does when something is wron
 | --- | --- | --- | --- |
 | Pipeline watcher: new files in `raw/` | Every minute (`* * * * *`) | inside `wikimem serve`, per vault | Log the failed file to `.wikimem/automation-log.jsonl`; skip it and keep watching |
 | Connector sync (Slack, GitHub, RSS and the rest) | Every 6 hours (`0 */6 * * *`) | inside `wikimem serve`, per vault | Keep the last good copy; mark the connector stale in the Connectors view |
-| Observer: score every page, find orphans and gaps | Daily at 03:00 (`0 3 * * *`) | inside `wikimem serve`, per vault | Report only; improvements stay under the budget cap (default $2.00) |
+| Observer: score every page, find orphans and gaps | Daily at 03:00 (`0 3 * * *`) | inside `wikimem serve`, per vault | Improves up to 3 weak pages under a $2.00 cap, then writes a report. The switch in Settings does not stop this job; `PUT /api/automations/observer` with `{"enabled": false}` does |
 | Repository evals and self-review | Weekly, Monday 09:00 UTC, or on demand | `.github/workflows/improve.yml` | Write a proposals report; a person decides what to merge |
 | Tests and evals on every push and pull request | Each change | `.github/workflows/ci.yml` | Block the merge until they pass |
 

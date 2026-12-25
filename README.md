@@ -100,7 +100,7 @@ wikimem init my-wiki      # create a vault: wiki/, raw/, AGENTS.md, config.yaml
 cd my-wiki
 wikimem status            # pages, words, sources, links, orphans
 wikimem lint              # orphan pages, broken wikilinks, missing summaries
-wikimem observe           # score every page and list what to improve (free without --improve)
+wikimem observe           # score every page and list what to improve (edits no page without --improve)
 wikimem serve             # the web app at http://localhost:3141, and the MCP endpoint /mcp
 ```
 
@@ -120,8 +120,8 @@ wikimem ask "What are the key themes across my sources?"
 
 WikiMem takes [Karpathy's LLM wiki idea](https://x.com/karpathy/status/1908625766490001799) and turns it into a full
 tool. A vault has two layers. `raw/` holds your original sources and is never edited. `wiki/` holds the pages an LLM
-writes from them, with cross-references and citations. Every change is a git commit, so you can browse history and
-restore any snapshot.
+writes from them, with cross-references and citations. If you make the vault a git repository, WikiMem commits its
+changes, so you can browse the history and undo a run.
 
 ```
 raw/                        wiki/

@@ -6,6 +6,6 @@
   The inherited harness layer (`.claude/` rules+skills+hooks+agents, `brain/`, `identity/`,
   `eval/`, `memory/`) was added *additively* on top of the existing product, via the
   Energy harness formula. No product code was modified.
-- **Eval gate:** `pnpm build && pnpm test && wikimem --help` — 123 tests passing, CLI green.
+- **Eval gate:** `pnpm build && pnpm test && pnpm eval`.
 - **Deeper history:** see `docs/planning/` (CONTEXT, MASTER-TODOS, WIKIMEM-BIBLE, design audits).
-- **Operating model:** see `CLAUDE.md` → "Harness components".
+- **Operating model:** see `CLAUDE.md` → "Operating model".
