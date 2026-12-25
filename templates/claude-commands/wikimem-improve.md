@@ -15,7 +15,7 @@ Trigger the WikiMem observer: scores all pages for quality, finds orphans and co
 
 ## What This Does
 
-1. Calls `wikimem_run_observer` (or `wikimem improve` CLI)
+1. Calls `wikimem_run_observer` (or the `wikimem observe` CLI)
 2. Scores every page: freshness, readability, cross-linking, tags, depth
 3. Reports: weak pages, orphan pages, knowledge gaps, contradictions
 4. Shows top issues and cross-link opportunities
@@ -30,14 +30,16 @@ If MCP server is connected:
 2. wikimem_run_observer({ autoImprove: false, budget: 1.0 })
 3. Show summary: avg score, weak pages, orphans, gaps
 4. Ask: "Auto-improve the 3 weakest pages? (uses LLM)"
-5. If yes: wikimem_run_observer({ autoImprove: true, maxPages: 10, budget: 2.0 })
+5. If yes: wikimem_run_observer({ autoImprove: true, budget: 2.0 })   (improves at most 3 pages)
 ```
 
 If running via CLI:
 
 ```bash
 VAULT=$(find . -name "AGENTS.md" -maxdepth 3 | head -1 | xargs dirname 2>/dev/null || echo ".")
-wikimem improve --vault "$VAULT" --max-pages 100 --max-budget 1.00
+wikimem observe --vault "$VAULT"
+# Only after the person agrees to spend:
+wikimem observe --vault "$VAULT" --improve --max-improvements 3 --budget 1.00
 ```
 
 ## Output Format
@@ -59,19 +61,16 @@ Auto-improve 3 weakest pages? [y/n]
 # Dry run (no LLM calls)
 wikimem improve --dry-run
 
-# Limit pages reviewed
-wikimem improve --max-pages 50
+# Limit pages reviewed (the first 50 in folder order, not the weakest 50)
+wikimem observe --max-pages 50
 
-# Set budget cap
-wikimem improve --max-budget 0.50
-
-# Max pages to auto-improve
-wikimem improve --max-improvements 5
+# Improve weak pages under a budget cap and a page cap
+wikimem observe --improve --budget 0.50 --max-improvements 5
 ```
 
 ## Schedule Nightly
 
 ```bash
 # Add to crontab (3am daily)
-0 3 * * * cd /path/to/wiki && wikimem improve --max-improvements 5
+0 3 * * * cd /path/to/wiki && wikimem observe --improve --max-improvements 5 --budget 0.50
 ```

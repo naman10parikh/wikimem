@@ -9,9 +9,7 @@ only what is specific to Claude Code.
 
 - `.claude/settings.json`: two `PreToolUse` hooks. `block-dangerous-commands.cjs` stops destructive shell commands;
   `protect-secrets.cjs` stops reads and writes of key files.
-- `.claude/agents/`: the sub-agents listed in `AGENTS.md`. They research and report; you make the change.
-- `.claude/skills/`, `.claude/rules/`, `.claude/commands/`: general working methods inherited from the fleet's
-  template. WikiMem's own skills are in `skills/`.
+- `.claude/commands/update-wiki.md`: `/update-wiki <source>` adds a source to the wiki by hand.
 - `.claude-plugin/`: the Claude Code plugin (`plugin.json`, `marketplace.json`). It ships `skills/`, the two
   WikiMem sub-agents, the `/wikimem-*` commands in `templates/claude-commands/`, the vault hook in
   `hooks/hooks.json` and the MCP server in `.mcp.json`. Check it with `claude plugin validate .`.
@@ -19,12 +17,14 @@ only what is specific to Claude Code.
 ## MCP servers
 
 - `.mcp.json` holds only WikiMem's own server, so it is safe for anyone who installs the plugin.
-- `.mcp.dev.json` holds the servers used while developing (GitHub, Context7, a memory graph over `memory/`, an
+- `.mcp.dev.json` holds the servers used while developing (GitHub, Context7 and an
   Obsidian server over `brain/`). Load them with `claude --mcp-config .mcp.dev.json`. The GitHub server reads
   `GITHUB_PERSONAL_ACCESS_TOKEN` from your environment.
 
 ## Operating model
 
-Act, then verify. Run the gate (`pnpm build && pnpm test && pnpm eval`) before you say a change is done, and test a
-UI change in the running app (`wikimem serve`, then `node scripts/vibe-audit.mjs <tag>`). When a correction teaches a
-rule, add it to `memory/LEARNINGS.md`.
+Act, then verify. Run the gate in `AGENTS.md` before you say a change is done, and test a
+UI change in the running app: start `node dist/index.js serve --vault <scratch-vault> --port 3456`, then run
+`node scripts/vibe-audit.mjs <tag>` (set `WIKIMEM_AUDIT_PORT` for another port). It exits 1 when a view fails or logs a
+console error; its summary says which. The scratch vault needs the pages
+`artificial-intelligence`, `Andrej Karpathy` and `transformer-architecture`, which the script opens.

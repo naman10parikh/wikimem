@@ -2,7 +2,7 @@ import { readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { join, basename, extname } from 'node:path';
 import type { LLMProvider } from '../providers/types.js';
 import type { VaultConfig } from './vault.js';
-import { listWikiPages, readWikiPage, writeWikiPage, getVaultStats, extractWikilinks } from './vault.js';
+import { listWikiPages, readWikiPage, writeWikiPage, getVaultStats, extractWikilinks, wikilinkTarget } from './vault.js';
 import { lintWiki } from './lint.js';
 import { appendLog } from './log-manager.js';
 import { scorePage, MAX_SCORE, buildIncomingLinksMap } from './observer.js';
@@ -263,23 +263,27 @@ async function applyAction(
       break;
     }
     case 'suggest-page': {
-      const linkMatch = action.description.match(/broken wikilink: (.+)$/);
-      if (!linkMatch?.[1]) break;
-      const missingTitle = linkMatch[1].replace(/\[\[|\]\]/g, '');
+      // The description ends with the lint message, which names the link last: non-existent "[[Link]]"
+      const linkMatch = action.description.match(/non-existent "\[\[([^\]]+)\]\]"$/);
+      const missingTitle = wikilinkTarget(linkMatch?.[1] ?? '');
+      if (!missingTitle) break;
       const slug = missingTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      if (!slug) throw new Error(`Cannot make a file name from "${missingTitle}"`);
       const targetPath = join(config.wikiDir, 'concepts', `${slug}.md`);
       if (existsSync(targetPath)) break;
 
       // Gather context from pages that reference this missing link
+      const namesMissing = (text: string): boolean =>
+        extractWikilinks(text).some((l) => wikilinkTarget(l).toLowerCase() === missingTitle.toLowerCase());
       const pages = listWikiPages(config.wikiDir);
       const contextSnippets: string[] = [];
       for (const p of pages) {
         try {
           const page = readWikiPage(p);
-          if (page.content.includes(`[[${missingTitle}]]`)) {
+          if (namesMissing(page.content)) {
             const lines = page.content.split('\n');
             for (const line of lines) {
-              if (line.includes(`[[${missingTitle}]]`)) {
+              if (namesMissing(line)) {
                 contextSnippets.push(`From "${page.title}": ${line.trim()}`);
               }
             }

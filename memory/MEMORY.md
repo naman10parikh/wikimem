@@ -1,6 +1,6 @@
 # wikimem — Long-Term Memory (index)
 
-> Inherited memory-harness structure from Energy. One line per durable fact.
+> One line per durable fact.
 > Layers: this index → topics/ deep-dives → daily/ logs → archive/ (compressed >30d, never deleted).
 
 ## Architecture Decisions
@@ -11,7 +11,7 @@
 
 ## Key Patterns
 
-- Eval gate before shipping: `pnpm build && pnpm test && wikimem --help` — 123 tests, zero product regression. (→ `CONTEXT.md`)
+- Eval gate before shipping: `pnpm lint && pnpm build && pnpm test && pnpm eval`. (→ `AGENTS.md`)
 - Observer self-improvement loop (KARP): auto-categorize (BM25-first, LLM fallback), wiki-wide summary, citation scoring, semantic-similarity edges; Experiment History panel makes it visible. (→ `CHANGELOG.md` v0.10.0)
 - Incremental ingest via `wikimem add-source`: mtime + SHA-256 manifest, only NEW/CHANGED files. (→ `CHANGELOG.md` v0.10.0)
 
@@ -34,7 +34,7 @@
 
 ## Operating Model
 
-- Agent-native harness layer added 2026-05-25 additively (Energy formula), no product code modified. See `CLAUDE.md` → "Harness components".
+- Agent-native harness layer added 2026-05-25 additively, no product code modified. See `CLAUDE.md` → "The harness in this repository".
 - Commit convention: `feat(skill):` · `feat(employee):` · `feat(company):` for git snap-back at 3 granularities.
 
 ## Topic Files Index

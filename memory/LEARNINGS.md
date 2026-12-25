@@ -1,6 +1,6 @@
 # wikimem — LEARNINGS (append-only)
 
-Every error → root cause → rule. Auto-compressed when >500 lines (memory-compress.sh).
+Every error → root cause → rule. When this file passes 500 lines, move the oldest entries to `memory/archive/`.
 
 ## 2026-05-25 — MCP-first beats per-provider OAuth
 
@@ -23,8 +23,7 @@ Every error → root cause → rule. Auto-compressed when >500 lines (memory-com
 
 - **What:** The agent-native harness (`.claude/`, `brain/`, `identity/`, `eval/`,
   `memory/`) was layered on top of WikiMem without touching `src/`, `tests/`, `docs/`.
-- **Rule:** Adding the harness must never modify product code; the eval gate
-  (`pnpm build && pnpm test && wikimem --help`, 123 tests) proves zero regression.
+- **Rule:** Adding the harness must never modify product code; the gate in `AGENTS.md` proves zero regression.
 
 ## 2026-10-19 — Docs that name a setting the code never reads
 
@@ -40,3 +39,5 @@ Every error → root cause → rule. Auto-compressed when >500 lines (memory-com
   orphan, although Obsidian resolves it by file name. Pages WikiMem writes link by title, so its own output is fine.
 - **Rule:** open item for the improvement loop: resolve a wikilink by title or by file name, case-insensitively,
   in `src/core/lint.ts` and `src/core/observer.ts`, and add an eval task with a file-name link first.
+- **Closed in code:** commits d07caf6 and 7626d48. `tests/lint.test.ts` covers links by file name, in any case, with an
+  alias or a heading. Still open: no eval task in `eval/run.mjs` has a file-name link.

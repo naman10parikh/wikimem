@@ -8,7 +8,7 @@ into a user's vault.)
 
 WikiMem is memory for agents. It turns files, links and connected apps into a linked Markdown wiki, then lets agents
 and people search it, ask it questions and improve it. It runs on your machine; the wiki is a folder of Markdown files
-and a git repository, and every vault opens in Obsidian.
+and, once you run `git init` in it, a git repository. Every vault opens in Obsidian.
 
 Its agent employee is **Codex** ([`identity/SOUL.md`](identity/SOUL.md)): it ingests, links, observes and improves.
 
@@ -28,8 +28,8 @@ Run from a clone with `node dist/index.js <command>` after `pnpm build`, or stra
 | `ask <question>` / `query <question>` | Answer from the wiki with cited pages | yes |
 | `lint` | Find orphan pages, broken wikilinks and missing summaries | no |
 | `status [--json]` | Count pages, words, sources, links and orphans | no |
-| `observe [--json]` | Score every page and list weak pages, orphans and gaps; `--improve` spends budget | no (yes with `--improve`) |
-| `improve` | Rewrite weak pages through an LLM review | yes |
+| `observe [--json]` | Score every page and list weak pages, orphans and gaps; `--improve` rewrites weak pages under `--budget`. Every run saves a report and, in a git vault, commits all pending changes | no (yes with `--improve`). If `ANTHROPIC_API_KEY` is set, a plain run still makes up to 11 small LLM calls outside the budget |
+| `improve` | Act on lint findings: link orphans from the index, add missing summaries, write missing pages with an LLM (`--dry-run` previews). It does not rewrite weak pages; `observe --improve` does | yes |
 | `watch`, `scrape`, `sandbox-run` | Auto-ingest `raw/`; pull RSS, GitHub and URLs; fetch untrusted pages inside an E2B sandbox | `sandbox-run` needs `E2B_API_KEY` |
 | `serve` | The web app on port 3141, plus the MCP endpoint `/mcp` with OAuth 2.1 | no |
 | `mcp` | The MCP server over stdio (same as the `wikimem-mcp` bin) | no |
@@ -59,19 +59,8 @@ indicators), so a Claude custom connector can use it. 19 tools, defined in [`src
 ### Sub-agents (`.claude/agents/`)
 
 `vault-curator` reviews a vault's quality and proposes fixes. `mcp-auth-auditor` checks the MCP OAuth 2.1 server and
-client against the specification. The others (`architect`, `code-reviewer`, `agent-auditor`, `performance-analyzer`,
-`research-agent`, `security-reviewer`, `test-writer`) are general reviewers. All of them research and report; the
-parent agent makes the change.
-
-## What not to do
-
-- Never write to a vault's `raw/` folder. It is the record of the original sources.
-- Never overwrite a page a person edited without showing the diff first.
-- Never pass a token a client gave WikiMem on to a third-party API; use WikiMem's own provider token.
-- Never put a key in a file, a log or a URL. Keys come from environment variables (`ANTHROPIC_API_KEY`,
-  `OPENAI_API_KEY`, `E2B_API_KEY` and the rest in the README).
-- Never run `observe --improve` or `improve` without a budget; the default cap is $2.00.
-- Never merge a change that lowers an eval score or fails a test.
+client against the specification. `security-reviewer` and `performance-analyzer` are general reviewers. All of them
+research and report; the parent agent makes the change.
 
 ## Working on this repository
 
@@ -87,7 +76,42 @@ parent agent makes the change.
 | `docs/` | Architecture, configuration, connectors, OAuth app registration |
 | `templates/` | Vault templates and slash commands copied by `wikimem init` |
 
-**The gate before any change:** `pnpm build && pnpm test && pnpm eval`. CI runs the same on Node 18, 20 and 22.
+**The gate for every change:** `pnpm lint && pnpm build && pnpm test && pnpm eval`. `pnpm lint` and `pnpm build` both fail
+when TypeScript reports errors. CI runs the last three on Node 18, 20 and 22.
+
+**While you work:** `pnpm install` once. One test file: `pnpm vitest run tests/lint.test.ts`. Type check only:
+`pnpm lint`. The evals run the built `dist/`, so run `pnpm build` before `pnpm eval` or you test old code. Code style is
+in [`CONTRIBUTING.md`](CONTRIBUTING.md#code-style).
+
+**Done means:** the gate passes, a bug fix comes with a test that failed before the fix, and every command and flag you
+wrote in a doc exists in `src/cli/commands/`.
+
+**Branch:** work on a branch and open a pull request, as [`CONTRIBUTING.md`](CONTRIBUTING.md#pull-requests) says.
 
 **Commits:** conventional (`feat:`, `fix:`, `docs:`, `refactor:`); harness changes may use `feat(skill):`,
 `feat(employee):` or `feat(company):` so a change can be rolled back at that size.
+
+## What not to do
+
+- Never write to a vault's `raw/` folder. It is the record of the original sources.
+- Never overwrite a page a person edited without showing the diff first.
+- Never pass a token a client gave WikiMem on to a third-party API; use WikiMem's own provider token.
+- Never put a key in a file, a log or a URL. Keys come from environment variables (`ANTHROPIC_API_KEY`,
+  `OPENAI_API_KEY`, `E2B_API_KEY` and the rest in the README).
+- Never run `observe --improve` without `--budget <usd>`. The default cap is $2.00 on the command line and $1.00 in the
+  MCP tool `wikimem_run_observer`.
+- `improve` has no budget flag. Run `improve --dry-run` first, show the list, and run it for real only after the person
+  says yes.
+- Never run `wikimem history restore` unless the person asks for it. It replaces every page in `wiki/` with the snapshot's
+  pages, after it saves a backup snapshot. It works on the current folder only. Prefer to undo from git.
+  `wikimem init` does not create the git repository, so check for one before any run that changes pages.
+- Never merge a change that lowers an eval score or fails a test.
+
+## Where the harness is
+
+In Claude Code, `.claude/rules/core.md` loads in every chat. The other files in `.claude/rules/` load only for matching
+files, except `steps/`, which is off by default. Working methods are in `.claude/skills/`, sub-agents in
+`.claude/agents/`, and the two guard hooks in `.claude/hooks/`, wired in `.claude/settings.json`. The harness it replaced is in `archive/2026-12-25-lean-harness/`.
+
+Smaller models: read the four files in `.claude/rules/steps/` before you start. To load them in every chat, a person can set
+`claudeMdExcludes` to `[]` in `.claude/settings.json`. Do not make that change as part of a fix.

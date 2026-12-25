@@ -231,6 +231,13 @@ const BASH_PATTERNS = [
   },
   {
     level: "critical",
+    id: "search-env",
+    regex:
+      /\b(?:grep|rg|sed|awk)\s+(?:-\S+\s+)*(?:"[^"]*"|'[^']*'|[^\s"'|;&-][^\s|;&]*)\s+(?:[^\s|;&]+\s+)*["']?(?:[^\s"'|;&]*\/)?\.env(?:\.[\w-]+)?["']?(?=[\s;|&)<>]|$)/i,
+    reason: "Searching or editing a .env file exposes secrets",
+  },
+  {
+    level: "critical",
     id: "cat-ssh-key",
     regex:
       /\b(cat|less|head|tail|more|bat)\s+[^|;]*(id_rsa|id_ed25519|id_ecdsa|id_dsa|\.pem|\.key)\b/i,
@@ -451,12 +458,14 @@ function checkFilePath(filePath, safetyLevel = SAFETY_LEVEL) {
 
 function checkBashCommand(cmd, safetyLevel = SAFETY_LEVEL) {
   if (!cmd) return { blocked: false, pattern: null };
-  for (const allow of ALLOWLIST) {
-    if (allow.test(cmd)) return { blocked: false, pattern: null };
-  }
+  // An allowed file excuses only itself, never the rest of the command.
+  const rest = cmd
+    .split(/(\s+|[;&|<>()"'=@:,])/)
+    .filter((word) => !isAllowlisted(word))
+    .join("");
   const threshold = LEVELS[safetyLevel] || 2;
   for (const p of BASH_PATTERNS) {
-    if (LEVELS[p.level] <= threshold && p.regex.test(cmd)) {
+    if (LEVELS[p.level] <= threshold && p.regex.test(rest)) {
       return { blocked: true, pattern: p };
     }
   }
@@ -466,6 +475,15 @@ function checkBashCommand(cmd, safetyLevel = SAFETY_LEVEL) {
 function check(toolName, toolInput, safetyLevel = SAFETY_LEVEL) {
   if (["Read", "Edit", "Write"].includes(toolName)) {
     return checkFilePath(toolInput?.file_path, safetyLevel);
+  }
+  if (toolName === "NotebookEdit") {
+    return checkFilePath(toolInput?.notebook_path, safetyLevel);
+  }
+  if (toolName === "Grep") {
+    const byPath = checkFilePath(toolInput?.path, safetyLevel);
+    return byPath.blocked
+      ? byPath
+      : checkFilePath(toolInput?.glob, safetyLevel);
   }
   if (toolName === "Bash") {
     return checkBashCommand(toolInput?.command, safetyLevel);
@@ -481,7 +499,11 @@ async function main() {
     const data = JSON.parse(input);
     const { tool_name, tool_input, session_id, cwd, permission_mode } = data;
 
-    if (!["Read", "Edit", "Write", "Bash"].includes(tool_name)) {
+    if (
+      !["Read", "Edit", "Write", "Bash", "Grep", "NotebookEdit"].includes(
+        tool_name,
+      )
+    ) {
       return console.log("{}");
     }
 
@@ -507,6 +529,8 @@ async function main() {
         Edit: "modify",
         Write: "write to",
         Bash: "execute",
+        Grep: "search",
+        NotebookEdit: "modify",
       }[tool_name];
       return console.log(
         JSON.stringify({

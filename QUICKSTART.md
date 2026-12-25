@@ -24,19 +24,19 @@ wikimem query "What are the key themes across my sources?"
 ```bash
 pnpm install                 # install deps
 pnpm build                   # tsc → dist/ (also copies web/public + known-servers.json)
-pnpm test                    # vitest — 123 tests must pass
-wikimem --help               # smoke-check the CLI
+pnpm test                    # vitest: all tests must pass
+node dist/index.js --help    # smoke-check the CLI you just built
 ```
 
 The full eval gate (run before shipping any change — zero product regression):
 
 ```bash
-pnpm build && pnpm test && wikimem --help
+pnpm build && pnpm test && pnpm eval
 ```
 
 ## Where everything lives
 
 - Product code: `src/` (CLI, core engine, web server, MCP server) — see `docs/architecture.md`
-- Harness layer (agent-native): `CLAUDE.md` → "Harness components"
+- Harness layer (agent-native): `CLAUDE.md` → "The harness in this repository"
 - Knowledge graph / navigation: `brain/MOC - wikimem.md`
 - Deeper history & roadmap: `docs/planning/` (CONTEXT, MASTER-TODOS, WIKIMEM-BIBLE)

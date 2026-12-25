@@ -3196,7 +3196,7 @@ Sourced from 13 files in resources/unread/ covering Karpathy's LLM knowledge bas
 1. **What am I assuming?** That v0.10.0 changelog accurately reflects code. VERIFY: grep the claimed features + check they compile + have tests.
 2. **What could go wrong?** npm publish before verifying `--from-folder` works against a real folder → public release with broken #1 onboarding feature. Don't skip the manual test.
 3. **Simpler approach?** Ship v0.9.1 with just the bug fix + MCP OAuth; park v0.10.0 until full E2E sweep. Maintainer's directive is v1.0 = ship, so run the sweep first, THEN bump to v0.10.0.
-4. **Solved before?** Session 120 shipped 400 tasks without core feature working. Do NOT repeat. Test-before-build rule from `.claude/rules/test-before-build.md` supersedes all shipping.
+4. **Solved before?** Session 120 shipped 400 tasks without core feature working. Do NOT repeat. Test-before-build rule (now the Work section of `.claude/rules/core.md`) supersedes all shipping.
 5. **Maintainer critique?** "You said it compiles? Who cares. Did you click Connect Slack → did the resource picker open → did it show real channels → did one sync through?" Evidence over declarations.
 
 ### Next-session activation string (copy-paste for the fresh chat)
