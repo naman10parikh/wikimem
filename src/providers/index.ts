@@ -212,6 +212,45 @@ function configKeyForOverride(userConfig: UserConfig, override: string): string 
   return undefined;
 }
 
+/** Whether a saved model name can run on this provider */
+function isModelFor(model: string, id: ProviderChainId | null): boolean {
+  if (model.startsWith('gemini-')) return false; // Settings lists Gemini, but no provider here runs it
+  const madeFor = model.startsWith('claude')
+    ? 'claude'
+    : /^(gpt-(?!oss)|chatgpt-|ft:|o\d)/.test(model)
+      ? 'openai'
+      : 'ollama';
+  return madeFor === id;
+}
+
+/**
+ * The config with one area's own model, key and base URL (e.g. `query_model`) in place of the shared ones.
+ * The web Settings page saves a model on every save, a Claude one by default. A model made for another provider
+ * than the vault's is left out, and its key too, so a key never reaches the wrong provider.
+ */
+export function configForArea(userConfig: UserConfig, area: 'ingest' | 'query'): UserConfig {
+  const block = userConfig.providers;
+  const id = normalizeProviderId(block?.primary ?? userConfig.provider ?? 'claude');
+  const areaModel = userConfig[`${area}_model` as const];
+  const fits = !areaModel || isModelFor(areaModel, id);
+  const apiKey = fits ? userConfig[`${area}_api_key` as const] : undefined;
+  const baseUrl = userConfig[`${area}_base_url` as const];
+
+  const keys = { ...block?.keys };
+  if (apiKey && id === 'claude') keys.anthropic = apiKey;
+  if (apiKey && id === 'openai') keys.openai = apiKey;
+  if (baseUrl) keys.ollama_url = baseUrl; // Only Ollama takes a base URL, as in the web query stream
+
+  return {
+    ...userConfig,
+    // The Settings list names local models "ollama/<model>"; Ollama itself knows them without the prefix
+    model: areaModel && fits ? areaModel.replace(/^ollama\//, '') : userConfig.model,
+    // With `providers.primary` set, api_key belongs to the legacy `provider`, which may be a different one
+    api_key: block?.primary ? userConfig.api_key : apiKey || userConfig.api_key,
+    providers: { ...block, keys },
+  };
+}
+
 /**
  * Resolve LLM provider from vault config: uses `providers` fallback chain when `providers.primary` is set,
  * otherwise the legacy single `provider` field.
@@ -273,5 +312,6 @@ export function createProviderFromUserConfig(
   return createProvider(userConfig.provider ?? 'claude', {
     model,
     apiKey: userConfig.api_key,
+    baseUrl: userConfig.providers?.keys?.ollama_url,
   });
 }

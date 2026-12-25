@@ -6,7 +6,8 @@ import { basename, resolve, sep } from 'node:path';
 import { scanFolder } from '../../core/folder-scanner.js';
 import { getVaultConfig, type VaultConfig } from '../../core/vault.js';
 import { loadConfig } from '../../core/config.js';
-import { createProviderFromUserConfig } from '../../providers/index.js';
+import { configForArea, createProviderFromUserConfig } from '../../providers/index.js';
+import type { LLMProvider } from '../../providers/types.js';
 import { ingestSource } from '../../core/ingest.js';
 import {
   loadManifest,
@@ -132,11 +133,17 @@ export function registerAddSourceCommand(program: Command): void {
         return;
       }
 
-      const userConfig = loadConfig(vaultConfig.configPath);
-      const provider = createProviderFromUserConfig(userConfig, {
-        providerOverride: options.provider,
-        model: options.model,
-      });
+      let provider: LLMProvider;
+      try {
+        const userConfig = loadConfig(vaultConfig.configPath);
+        provider = createProviderFromUserConfig(configForArea(userConfig, 'ingest'), {
+          providerOverride: options.provider,
+          model: options.model,
+        });
+      } catch (err) {
+        console.error(chalk.red(err instanceof Error ? err.message : String(err)));
+        process.exit(1);
+      }
 
       let ingested = 0;
       let skipped = 0;

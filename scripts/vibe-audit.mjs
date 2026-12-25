@@ -27,9 +27,9 @@ const surfaces = [
   { id: 'observer',     click: '#rail-observer',             name: 'Observer' },
   { id: 'settings',     click: '#rail-settings',             name: 'Settings' },
   { id: 'search',       click: '#rail-search',               name: 'Search overlay' },
-  { id: 'page-concept', evalCall: () => window.openPage && window.openPage('artificial-intelligence'),   name: 'Concept page (AI)' },
-  { id: 'page-entity',  evalCall: () => window.openPage && window.openPage('Andrej Karpathy'),           name: 'Entity page (Karpathy)' },
-  { id: 'page-tarch',   evalCall: () => window.openPage && window.openPage('transformer-architecture'),  name: 'Entity page (transformer-architecture)' },
+  { id: 'page-concept', evalCall: () => window.openPage('artificial-intelligence'),   name: 'Concept page (AI)' },
+  { id: 'page-entity',  evalCall: () => window.openPage('Andrej Karpathy'),           name: 'Entity page (Karpathy)' },
+  { id: 'page-tarch',   evalCall: () => window.openPage('transformer-architecture'),  name: 'Entity page (transformer-architecture)' },
 ];
 
 const report = [];
@@ -49,6 +49,8 @@ page.on('pageerror', err => consoleErrors.push(`PAGEERROR: ${err.message}`));
 
 await page.goto(BASE, { waitUntil: 'domcontentloaded', timeout: 20000 });
 await page.waitForTimeout(1500);
+// Each surface clears the console lists, so record what the page load logged first
+report.push({ id: 'page-load', name: 'Page load', ok: true, err: null, errors: [...consoleErrors], warnings: [...consoleWarnings] });
 
 for (const s of surfaces) {
   consoleErrors.length = 0;
@@ -238,8 +240,9 @@ await extraCheck('context-menu-rightclick', async (st) => {
   const out = `${OUT}/context-menu-rightclick-${round}.png`;
   await page.screenshot({ path: out, fullPage: false });
   st.screenshot = out;
-  const ctxMenu = await page.evaluate(() => !!document.querySelector('[role="menu"], .context-menu, .ctx-menu'));
+  const ctxMenu = await page.evaluate(() => Array.from(document.querySelectorAll('[role="menu"], .context-menu, .ctx-menu')).some(el => el.getBoundingClientRect().height > 0));
   st.ctxMenu = ctxMenu;
+  if (targetFound && !ctxMenu) { st.err = 'no context menu opened after the right click'; }
 });
 
 // 5. Mobile breakpoints on concept page
@@ -255,8 +258,8 @@ for (const bp of breakpoints) {
     await page.setViewportSize({ width: bp.w, height: bp.h });
     await page.waitForTimeout(600);
     try {
-      await page.evaluate(() => window.openPage && window.openPage('artificial-intelligence'));
-    } catch (_) { /* ignore */ }
+      await page.evaluate(() => window.openPage('artificial-intelligence'));
+    } catch (e) { st.err = `openPage failed: ${e.message}`; }
     await page.waitForTimeout(800);
     const out = `${OUT}/breakpoint-${bp.name}-${round}.png`;
     await page.screenshot({ path: out, fullPage: true });

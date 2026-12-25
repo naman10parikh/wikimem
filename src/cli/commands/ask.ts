@@ -5,8 +5,25 @@ import { resolve } from 'node:path';
 import { existsSync } from 'node:fs';
 import { queryWiki } from '../../core/query.js';
 import { getVaultConfig } from '../../core/vault.js';
-import { createProviderFromUserConfig } from '../../providers/index.js';
+import { configForArea, createProviderFromUserConfig } from '../../providers/index.js';
+import type { LLMProvider } from '../../providers/types.js';
 import { loadConfig } from '../../core/config.js';
+
+/** A fenced code block, up to its closing fence or the end of a cut-off answer */
+const CODE_BLOCK = /(^[ \t]*```[^`\n]*\n[\s\S]*?(?:^[ \t]*```[ \t]*$|$(?![\s\S])))/m;
+
+/** Colors headings, links, inline code and bold text for the terminal */
+function formatText(text: string): string {
+  return text
+    .replace(/^(#{1,3})\s+(.+)$/gm, (_m, hashes: string, heading: string) => {
+      if (hashes === '#') return chalk.bold.underline(heading);
+      if (hashes === '##') return chalk.bold(heading);
+      return chalk.italic(heading);
+    })
+    .replace(/\[\[([^\]]+)\]\]/g, (_m, link: string) => chalk.cyan(`[[${link}]]`))
+    .replace(/`([^`]+)`/g, (_m, code: string) => chalk.yellow(code))
+    .replace(/\*\*([^*]+)\*\*/g, (_m, bold: string) => chalk.bold(bold));
+}
 
 interface AskOptions {
   vault?: string;
@@ -26,17 +43,23 @@ export function registerAskCommand(program: Command): void {
     .action(async (question: string, options: AskOptions) => {
       const vaultRoot = resolve(options.vault ?? '.');
       const config = getVaultConfig(vaultRoot);
-      const userConfig = loadConfig(config.configPath);
 
       if (!existsSync(config.schemaPath)) {
         console.error(chalk.red('Not a wikimem vault. Run `wikimem init` first.'));
         process.exit(1);
       }
 
-      const provider = createProviderFromUserConfig(userConfig, {
-        providerOverride: options.provider,
-        model: options.model,
-      });
+      let provider: LLMProvider;
+      try {
+        const userConfig = loadConfig(config.configPath);
+        provider = createProviderFromUserConfig(configForArea(userConfig, 'query'), {
+          providerOverride: options.provider,
+          model: options.model,
+        });
+      } catch (error) {
+        console.error(chalk.red(error instanceof Error ? error.message : String(error)));
+        process.exit(1);
+      }
 
       const spinner = ora('Thinking…').start();
 
@@ -48,15 +71,11 @@ export function registerAskCommand(program: Command): void {
         spinner.stop();
         console.log();
 
+        // split() keeps the captured code blocks at the odd positions: print those unchanged
         const formatted = result.answer
-          .replace(/^(#{1,3})\s+(.+)$/gm, (_m, hashes: string, text: string) => {
-            if (hashes === '#') return chalk.bold.underline(text);
-            if (hashes === '##') return chalk.bold(text);
-            return chalk.italic(text);
-          })
-          .replace(/\[\[([^\]]+)\]\]/g, (_m, link: string) => chalk.cyan(`[[${link}]]`))
-          .replace(/`([^`]+)`/g, (_m, code: string) => chalk.yellow(code))
-          .replace(/\*\*([^*]+)\*\*/g, (_m, bold: string) => chalk.bold(bold));
+          .split(CODE_BLOCK)
+          .map((part, i) => (i % 2 === 1 ? part : formatText(part)))
+          .join('');
 
         console.log(formatted);
         console.log();
