@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, readdirSync, statSync } from 'node:fs';
+import { utimesSync, readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, readdirSync, statSync } from 'node:fs';
 import { join, basename, extname, resolve, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { LLMProvider, LLMResponse } from '../providers/types.js';
@@ -308,9 +308,10 @@ async function _ingestSourceInner(
   }
 
   pipelineEvents.emitStep('copy-raw', 'running', 'Copying to raw/...');
+  const pickedAt = new Date();
 
-  // Step 3.5: Copy source to raw/ only once the LLM has answered. A copy left by a failed call would make
-  // the retry look like a duplicate.
+  // Step 3.5: Pick the name in raw/ now, because the pages cite it. The copy itself is made after the pages
+  // are written: a copy left by a failed run would make the retry look like a duplicate.
   if (needsCopyToRaw) {
     // Another ingest may have taken the name while the LLM was answering: never write over it
     const suffix = extname(rawPath);
@@ -320,14 +321,8 @@ async function _ingestSourceInner(
     for (let n = 2; existsSync(rawPath) && !holdsSource(); n++) {
       rawPath = `${stem}-${n}${suffix}`;
     }
-    if (isUrl) {
-      writeFileSync(rawPath, content, 'utf-8');
-    } else {
-      copyFileSync(source, rawPath);
-    }
   }
 
-  pipelineEvents.emitStep('copy-raw', needsCopyToRaw ? 'done' : 'skipped', needsCopyToRaw ? `Saved to raw/${now}/` : 'Already in raw/');
   pipelineEvents.emitStep('write-pages', 'running', 'Writing wiki pages...');
 
   // Step 4: Parse LLM response into wiki pages
@@ -390,6 +385,17 @@ async function _ingestSourceInner(
     linksAdded += (page.content.match(/\[\[[^\]]+\]\]/g) ?? []).length;
   }
 
+  if (needsCopyToRaw) {
+    if (isUrl) {
+      writeFileSync(rawPath, content, 'utf-8');
+    } else {
+      copyFileSync(source, rawPath);
+    }
+    // Dated before its pages: a watcher takes a newer raw file for a new version, and would pay for it again
+    utimesSync(rawPath, pickedAt, pickedAt);
+  }
+
+  pipelineEvents.emitStep('copy-raw', needsCopyToRaw ? 'done' : 'skipped', needsCopyToRaw ? `Saved to raw/${now}/` : 'Already in raw/');
   pipelineEvents.emitStep('write-pages', 'done', `${pagesUpdated} pages written, ${linksAdded} links`);
   pipelineEvents.emitStep('embed', options.embeddingProvider ? 'running' : 'skipped', options.embeddingProvider ? 'Generating embeddings...' : 'No embedding provider');
 
@@ -482,6 +488,15 @@ interface DuplicateCheck {
   score?: number;
 }
 
+/** Jaccard similarity of the word sets of two texts, from 0 to 1 */
+function wordOverlap(a: string, b: string): number {
+  const wordsA = new Set(a.toLowerCase().split(/\s+/));
+  const wordsB = new Set(b.toLowerCase().split(/\s+/));
+  const intersection = new Set([...wordsA].filter((w) => wordsB.has(w)));
+  const union = new Set([...wordsA, ...wordsB]);
+  return union.size > 0 ? intersection.size / union.size : 0;
+}
+
 async function checkDuplicate(
   content: string,
   existingPages: string[],
@@ -516,12 +531,9 @@ async function checkDuplicate(
       const page = readWikiPage(pagePath);
       const pageSnippet = page.content.substring(0, 500);
 
-      // Simple Jaccard similarity on word sets
-      const wordsA = new Set(contentSnippet.toLowerCase().split(/\s+/));
-      const wordsB = new Set(pageSnippet.toLowerCase().split(/\s+/));
-      const intersection = new Set([...wordsA].filter((w) => wordsB.has(w)));
-      const union = new Set([...wordsA, ...wordsB]);
-      const similarity = union.size > 0 ? intersection.size / union.size : 0;
+      // A matching opening is not enough: the text further down may be new, so compare the whole texts too
+      const opening = wordOverlap(contentSnippet, pageSnippet);
+      const similarity = opening > 0.7 ? wordOverlap(content, page.content) : opening;
 
       if (similarity > 0.7) {
         return {

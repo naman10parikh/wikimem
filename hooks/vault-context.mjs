@@ -14,9 +14,12 @@ function countPages(dir, depth = 0) {
   for (const name of readdirSync(dir)) {
     if (name.startsWith('.') || name === '_templates') continue;
     const p = join(dir, name);
-    const s = statSync(p);
-    if (s.isDirectory()) n += countPages(p, depth + 1);
-    else if (name.endsWith('.md')) n += 1;
+    try {
+      if (statSync(p).isDirectory()) n += countPages(p, depth + 1);
+      else if (name.endsWith('.md')) n += 1;
+    } catch {
+      // A broken link or unreadable folder is not a page: skip it and keep counting.
+    }
   }
   return n;
 }
