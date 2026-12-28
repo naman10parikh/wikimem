@@ -28,6 +28,9 @@ All notable changes to wikimem are documented here.
 - **Text in a page never runs** — HTML from a page, a source or a model's answer is cleaned, in the app and in the published site, and a page is never run as a program.
 - **Webhooks need the key in their address** — from outside your computer all of them do, and the ingest webhook always does.
 - **Scripts from the web run only as the exact file we chose** — each has a fixed version and an integrity hash.
+- **No other website can show the app in a frame** — so a click there cannot press a button here.
+- **A question and a key go only to the company they are for** — the Ask box uses the vault's own model until you pick another, and sends it with that company's key.
+- **`wikimem publish` leaves out the wiki log** — it holds the questions you asked and where your files are.
 - **`/mcp` endpoint protected** — Bearer token validated (audience claim = canonical URI, scope check). 401 + WWW-Authenticate pointer to resource_metadata URL on missing/invalid token (RFC 9728).
 - **OAuth code-verifier hash check** — PKCE S256 enforced at token endpoint.
 - **Refresh token rotation** — old refresh token invalidated on new issuance (OAuth 2.1 §4.3.1 compliance).
@@ -35,6 +38,13 @@ All notable changes to wikimem are documented here.
 
 ### Bug Fixes
 
+- **A change is for one page** — deleting, saving, renaming or moving a page never touches another with the same title or file name. A request that fits several is refused until it says which one (`?path=`).
+- **Each page has its own version history** — also when two folders hold a file of the same name.
+- **A page whose details cannot be read is still listed and opened** — under its file name.
+- **GitHub and Notion sync write headers that can be read** — also with quotes or colons in a title.
+- **The key boxes in Settings save, and Test really tests** — or says that it did not.
+- **A model that Anthropic does not have is named in the error** — with the current one to use. Nothing switches by itself.
+- **"Delete all data" also forgets earlier runs** — a server that keeps running no longer writes them back.
 - **Build unblocker** — `karp-003-categorize.ts` had `await import` in non-async function. Fixed to use synchronous `writeFileSync` import at top of file.
 - **Dead code removed** — `src/web/public/js/app.js` had stale CONNECTOR_CATALOG diverging from `index.html`. Deleted (was not served — only the monolith in `index.html` is used).
 

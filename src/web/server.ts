@@ -3,7 +3,7 @@ import { readFileSync, existsSync, writeFileSync, mkdirSync, readdirSync, statSy
 import { join, resolve, extname, basename, dirname, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomBytes } from 'node:crypto';
-import { getVaultConfig, getVaultStats, ensureVaultDirs, listWikiPages, parsePage, readWikiPage, writeWikiPage, readPageVersions, slugify, wikilinkTarget } from '../core/vault.js';
+import { getVaultConfig, getVaultStats, ensureVaultDirs, listWikiPages, movePageVersions, parsePage, readPageToShow, readWikiPage, writeWikiPage, readPageVersions, slugify, wikilinkTarget } from '../core/vault.js';
 import type { VaultConfig } from '../core/vault.js';
 import { getBundledCredentials, getBundledDeviceFlowClientId, hasBundledDefaults } from '../core/oauth-defaults.js';
 import { loadConfig as readUserConfig, type UserConfig } from '../core/config.js';
@@ -79,6 +79,36 @@ function onlyOwnPage(req: Request, res: Response, next: NextFunction): void {
   else res.status(403).json({ error: 'Refused: wikimem answers only its own page on this computer' });
 }
 
+/**
+ * No other website may show the app in a frame: a click on that website could then press a button here. A raw file may
+ * show in a frame of the app itself, which is how it previews a PDF.
+ */
+function inNoFrame(req: Request, res: Response, next: NextFunction): void {
+  const isRawFile = /^\/api\/raw\/(file|view)(\/|$)/i.test(req.path);
+  res.setHeader('X-Frame-Options', isRawFile ? 'SAMEORIGIN' : 'DENY');
+  res.setHeader('Content-Security-Policy', `frame-ancestors ${isRawFile ? "'self'" : "'none'"}`);
+  next();
+}
+
+/**
+ * The pages that a request can mean, the surest first. A path, full or under wiki/, settles it: two pages can share a
+ * title or a file name. A name alone means the page with that title, or else the one with that file name.
+ */
+function findPages(config: VaultConfig, name: string, path?: unknown): string[] {
+  const pages = listWikiPages(config.wikiDir);
+  if (typeof path === 'string' && path) return pages.filter((p) => resolve(p) === resolve(config.wikiDir, path));
+  const titled = pages.filter((p) => {
+    try { return readPageToShow(p).title.toLowerCase() === name.toLowerCase(); } catch { return false; }
+  });
+  const named = pages.filter((p) => [name, slugify(name)].includes(basename(p, '.md')));
+  return [...new Set([...titled, ...named])];
+}
+
+/** The page with its details changed. The text below them stays, also a line there that looks like a detail */
+function changeDetails(raw: string, change: (details: string) => string): string {
+  return raw.replace(/^---\r?\n[\s\S]*?\r?\n---/, change);
+}
+
 // In-memory cache for /api/graph — invalidated when wiki dir mtime changes
 let graphCache: { data: GraphData; mtime: number } | null = null;
 
@@ -91,7 +121,7 @@ export function buildGraph(config: VaultConfig): GraphData {
 
   // Cache all pages and build lookups
   const pageData = pages.map((p) => {
-    const page = readWikiPage(p);
+    const page = readPageToShow(p);
     const id = basename(p, '.md');
     return { id, page };
   });
@@ -193,7 +223,7 @@ function freeRawPath(wanted: string, content: string | Buffer): string {
 function listPages(config: VaultConfig): PageInfo[] {
   const pages = listWikiPages(config.wikiDir);
   return pages.map((p) => {
-    const page = readWikiPage(p);
+    const page = readPageToShow(p);
     let mtime: string | undefined;
     try { mtime = statSync(p).mtime.toISOString(); } catch { /* ignore */ }
     return {
@@ -224,6 +254,7 @@ export function createServer(vaultRoot: string, port: number): void {
     pipelineEvents.initPersistence(vaultRoot);
   }).catch(() => {});
 
+  app.use(inNoFrame);
   app.use(onlyOwnPage);
   app.use(express.json());
   app.use(express.urlencoded({ extended: true }));
@@ -234,6 +265,18 @@ export function createServer(vaultRoot: string, port: number): void {
   registerMcpHttpRoutes(app, { vaultRoot, port });
 
   const publicDir = join(__dirname, 'public');
+
+  /** The one page that a change is for. When there is none, or a name alone fits several, it says so and nothing changes */
+  function pageToChange(req: Request, res: Response, name: string): string | undefined {
+    const found = findPages(config, name, req.query['path']);
+    if (found.length === 1) return found[0];
+    if (found.length === 0) res.status(404).json({ error: 'Page not found' });
+    else {
+      const paths = found.map((p) => relative(config.wikiDir, p)).join(', ');
+      res.status(409).json({ error: `Several pages go by this name: ${paths}. Add ?path= to say which one` });
+    }
+    return undefined;
+  }
 
   // API: vault status
   app.get('/api/status', (_req, res) => {
@@ -304,23 +347,12 @@ export function createServer(vaultRoot: string, port: number): void {
         res.status(400).json({ error: 'Missing title' });
         return;
       }
-      const pages = listWikiPages(config.wikiDir);
-      // Match by slug OR by frontmatter title (case-insensitive)
-      const titleLower = title.toLowerCase();
-      const slugified = slugify(title);
-      const match = pages.find((p) => {
-        const fileSlug = basename(p, '.md');
-        if (fileSlug === title || fileSlug === slugified) return true;
-        try {
-          const page = readWikiPage(p);
-          return page.title.toLowerCase() === titleLower;
-        } catch { return false; }
-      });
+      const [match] = findPages(config, title, req.query['path']);
       if (!match) {
         res.status(404).json({ error: 'Page not found' });
         return;
       }
-      const page = readWikiPage(match);
+      const page = readPageToShow(match);
       // UXO-039: normalize metadata field names for consistent front-end display
       const fm = page.frontmatter as Record<string, unknown>;
       if ('createdAt' in fm && !('created' in fm)) { fm['created'] = fm['createdAt']; delete fm['createdAt']; }
@@ -402,17 +434,7 @@ export function createServer(vaultRoot: string, port: number): void {
     try {
       const title = req.params['title'];
       if (!title) { res.status(400).json({ error: 'Missing title' }); return; }
-      const pages = listWikiPages(config.wikiDir);
-      const titleLower = title.toLowerCase();
-      const slugified = slugify(title);
-      const match = pages.find((p) => {
-        const fileSlug = basename(p, '.md');
-        if (fileSlug === title || fileSlug === slugified) return true;
-        try {
-          const page = readWikiPage(p);
-          return page.title.toLowerCase() === titleLower;
-        } catch { return false; }
-      });
+      const [match] = findPages(config, title, req.query['path']);
       if (!match) { res.status(404).json({ error: 'Page not found' }); return; }
       const raw = readFileSync(match, 'utf-8');
       res.json({ raw, path: match, slug: basename(match, '.md') });
@@ -426,17 +448,9 @@ export function createServer(vaultRoot: string, port: number): void {
     try {
       const title = req.params['title'];
       if (!title) { res.status(400).json({ error: 'Missing title' }); return; }
-      const slug = slugify(title);
       // Also include current page as the "latest" entry
-      const pages = listWikiPages(config.wikiDir);
-      const titleLower = title.toLowerCase();
-      const match = pages.find((p) => {
-        const fileSlug = basename(p, '.md');
-        if (fileSlug === slug) return true;
-        try { return readWikiPage(p).title.toLowerCase() === titleLower; } catch { return false; }
-      });
-      // Versions are stored under the page's file name
-      const versions = readPageVersions(config.root, match ? basename(match, '.md') : slug);
+      const [match] = findPages(config, title, req.query['path']);
+      const versions = readPageVersions(config.root, match ?? slugify(title));
       let current = null;
       if (match) {
         try {
@@ -468,18 +482,8 @@ export function createServer(vaultRoot: string, port: number): void {
         return;
       }
 
-      const pages = listWikiPages(config.wikiDir);
-      const titleLower = title.toLowerCase();
-      const slugified = slugify(title);
-      const match = pages.find((p) => {
-        const fileSlug = basename(p, '.md');
-        if (fileSlug === title || fileSlug === slugified) return true;
-        try {
-          const page = readWikiPage(p);
-          return page.title.toLowerCase() === titleLower;
-        } catch { return false; }
-      });
-      if (!match) { res.status(404).json({ error: 'Page not found' }); return; }
+      const match = pageToChange(req, res, title);
+      if (!match) return;
 
       // The web editor sends only the text it shows: without the details the page has, its title, tags and sources would go
       let details: Record<string, unknown> = {};
@@ -487,7 +491,7 @@ export function createServer(vaultRoot: string, port: number): void {
       if (Object.keys(details).length > 0) {
         writeFileSync(match, content, 'utf-8');
       } else {
-        details = readWikiPage(match).frontmatter;
+        details = readPageToShow(match).frontmatter;
         writeWikiPage(match, content, details);
       }
       const pageTitle = (details['title'] as string) || title;
@@ -498,7 +502,7 @@ export function createServer(vaultRoot: string, port: number): void {
         await autoCommit(config.root, 'manual', `edit page "${pageTitle}"`);
       } catch { /* git commit is best-effort */ }
 
-      const page = readWikiPage(match);
+      const page = readPageToShow(match);
       res.json({ status: 'saved', page });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -512,15 +516,8 @@ export function createServer(vaultRoot: string, port: number): void {
       const title = req.params['title'];
       if (!title) { res.status(400).json({ error: 'Missing title' }); return; }
 
-      const pages = listWikiPages(config.wikiDir);
-      const titleLower = title.toLowerCase();
-      const slugified = slugify(title);
-      const match = pages.find((p) => {
-        const fileSlug = basename(p, '.md');
-        if (fileSlug === title || fileSlug === slugified) return true;
-        try { return readWikiPage(p).title.toLowerCase() === titleLower; } catch { return false; }
-      });
-      if (!match) { res.status(404).json({ error: 'Page not found' }); return; }
+      const match = pageToChange(req, res, title);
+      if (!match) return;
 
       const { unlinkSync } = await import('node:fs');
       unlinkSync(match);
@@ -552,15 +549,8 @@ export function createServer(vaultRoot: string, port: number): void {
         return;
       }
 
-      const pages = listWikiPages(config.wikiDir);
-      const titleLower = title.toLowerCase();
-      const slugified = slugify(title);
-      const match = pages.find((p) => {
-        const fileSlug = basename(p, '.md');
-        if (fileSlug === title || fileSlug === slugified) return true;
-        try { return readWikiPage(p).title.toLowerCase() === titleLower; } catch { return false; }
-      });
-      if (!match) { res.status(404).json({ error: 'Page not found' }); return; }
+      const match = pageToChange(req, res, title);
+      if (!match) return;
 
       const matter = await import('gray-matter');
       const raw = readFileSync(match, 'utf-8');
@@ -601,19 +591,13 @@ export function createServer(vaultRoot: string, port: number): void {
       const { newTitle } = req.body as { newTitle?: string };
       if (!oldTitle || !newTitle) { res.status(400).json({ error: 'Missing title' }); return; }
 
-      const pages = listWikiPages(config.wikiDir);
-      const titleLower = oldTitle.toLowerCase();
-      const slugified = slugify(oldTitle);
-      const match = pages.find((p) => {
-        const fileSlug = basename(p, '.md');
-        if (fileSlug === oldTitle || fileSlug === slugified) return true;
-        try { return readWikiPage(p).title.toLowerCase() === titleLower; } catch { return false; }
-      });
-      if (!match) { res.status(404).json({ error: 'Page not found' }); return; }
+      const match = pageToChange(req, res, oldTitle);
+      if (!match) return;
 
       const content = readFileSync(match, 'utf-8');
       // A JSON string is a valid YAML string; the function keeps a $ in the title as it is
-      const newContent = content.replace(/^title:\s*["']?.*?["']?\s*$/m, () => `title: ${JSON.stringify(newTitle)}`);
+      const newContent = changeDetails(content, (details) =>
+        details.replace(/^title:\s*["']?.*?["']?\s*$/m, () => `title: ${JSON.stringify(newTitle)}`));
       const newSlug = slugify(newTitle);
       if (!newSlug) { res.status(400).json({ error: 'Invalid title — produces empty slug' }); return; }
       const newPath = join(match.substring(0, match.lastIndexOf('/')), newSlug + '.md');
@@ -625,6 +609,7 @@ export function createServer(vaultRoot: string, port: number): void {
       if (newPath !== match) {
         const { unlinkSync } = await import('node:fs');
         unlinkSync(match);
+        movePageVersions(config.root, match, newPath);
       }
 
       try {
@@ -676,7 +661,7 @@ export function createServer(vaultRoot: string, port: number): void {
           const { createProviderFromUserConfig } = await import('../providers/index.js');
           const { loadConfig } = await import('../core/config.js');
           const userConfig = loadConfig(config.configPath);
-          const provider = createProviderFromUserConfig(userConfig);
+          const provider = createProviderFromUserConfig(userConfig, { area: 'ingest' });
           const result = await ingestSource(dest, config, provider, { verbose: false });
           res.json({ status: 'ingested', path: dest, ...result });
         } catch (err) {
@@ -741,7 +726,7 @@ export function createServer(vaultRoot: string, port: number): void {
       const ext = extname(resolved).toLowerCase();
       const imageExts = ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.svg'];
       if (imageExts.includes(ext)) {
-        if (ext === '.svg') res.setHeader('Content-Security-Policy', 'sandbox');
+        if (ext === '.svg') res.setHeader('Content-Security-Policy', "frame-ancestors 'self'; sandbox");
         res.sendFile(relative(config.rawDir, resolved), { root: config.rawDir }); // a hidden folder above the vault is fine
         return;
       }
@@ -878,7 +863,7 @@ export function createServer(vaultRoot: string, port: number): void {
         return;
       }
       if (!apiKey) { res.status(400).json({ error: 'Missing apiKey' }); return; }
-      if (providerName === 'claude' || !providerName) {
+      if (providerName === 'claude' || providerName === 'anthropic' || !providerName) {
         const { default: Anthropic } = await import('@anthropic-ai/sdk');
         const client = new Anthropic({ apiKey });
         await client.messages.create({
@@ -888,7 +873,7 @@ export function createServer(vaultRoot: string, port: number): void {
         });
         res.json({ status: 'ok', provider: 'claude' });
       } else {
-        res.json({ status: 'ok', provider: providerName, note: 'Skipped validation' });
+        res.json({ status: 'error', error: 'Not tested: only a key from Anthropic can be tested here' });
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -922,7 +907,7 @@ export function createServer(vaultRoot: string, port: number): void {
       const results: Array<{ title: string; category: string; tags: string[]; created?: string; wordCount: number; snippet?: string; matchType: string }> = [];
 
       for (const pagePath of pages) {
-        const page = readWikiPage(pagePath);
+        const page = readPageToShow(pagePath);
         const category = ((page.frontmatter['category'] ?? page.frontmatter['type'] ?? '') as string).toLowerCase();
         const tags = ((page.frontmatter['tags'] as string[]) ?? []).map((t: string) => t.toLowerCase());
         const created = (page.frontmatter['created'] ?? page.frontmatter['date'] ?? '') as string;
@@ -971,12 +956,12 @@ export function createServer(vaultRoot: string, port: number): void {
 
       // Also return available filter options for the UI
       const allCategories = [...new Set(pages.map(p => {
-        const pg = readWikiPage(p);
+        const pg = readPageToShow(p);
         return ((pg.frontmatter['category'] ?? pg.frontmatter['type'] ?? '') as string).toLowerCase();
       }).filter(Boolean))].sort();
 
       const allTags = [...new Set(pages.flatMap(p => {
-        const pg = readWikiPage(p);
+        const pg = readPageToShow(p);
         return ((pg.frontmatter['tags'] as string[]) ?? []).map((t: string) => t.toLowerCase());
       }))].sort();
 
@@ -1016,7 +1001,7 @@ export function createServer(vaultRoot: string, port: number): void {
       const allPages: Array<ReturnType<typeof readWikiPage>> = [];
 
       for (const p of pages) {
-        const page = readWikiPage(p);
+        const page = readPageToShow(p);
         allPages.push(page);
         if (page.title.toLowerCase() === targetTitle.toLowerCase()) {
           targetPage = page;
@@ -1078,25 +1063,12 @@ export function createServer(vaultRoot: string, port: number): void {
         return;
       }
 
-      const pages = listWikiPages(config.wikiDir);
-      const titleLower = targetTitle.toLowerCase();
-      const slugified = slugify(targetTitle);
-      const match = pages.find((p) => {
-        const fileSlug = basename(p, '.md');
-        if (fileSlug === targetTitle || fileSlug === slugified) return true;
-        try {
-          const page = readWikiPage(p);
-          return page.title.toLowerCase() === titleLower;
-        } catch {
-          return false;
-        }
-      });
-
+      const [match] = findPages(config, targetTitle);
       if (!match) {
         res.status(404).json({ error: 'Page not found' });
         return;
       }
-      const page = readWikiPage(match);
+      const page = readPageToShow(match);
       const category =
         (page.frontmatter['category'] as string) ??
         (page.frontmatter['type'] as string) ??
@@ -1332,18 +1304,21 @@ export function createServer(vaultRoot: string, port: number): void {
 
       send({ type: 'phase', phase: 'composing', message: 'Composing answer...' });
 
-      // Detect provider from model name
-      const isOpenAI = modelName?.startsWith('gpt-') || providerName === 'openai';
-      const isOllama = providerName === 'ollama';
+      const { askTarget, ClaudeCodeProvider } = await import('../providers/index.js');
+      const target = askTarget(userConfig, { provider: providerName, model: modelName });
 
-      if (isOpenAI) {
+      if (target.provider === 'claude-code') {
+        // The CLI answers in one piece
+        const { content } = await new ClaudeCodeProvider().chat([{ role: 'user', content: prompt }], { systemPrompt });
+        send({ type: 'token', token: content });
+      } else if (target.provider === 'openai') {
         // OpenAI streaming
-        const apiKey = userConfig.query_api_key ?? userConfig.api_key ?? process.env['OPENAI_API_KEY'];
+        const apiKey = target.apiKey ?? process.env['OPENAI_API_KEY'];
         if (!apiKey) throw new Error('OpenAI API key not found. Add it in Settings.');
         const { default: OpenAI } = await import('openai');
         const client = new OpenAI({ apiKey });
         const stream = await client.chat.completions.create({
-          model: modelName ?? 'gpt-4o',
+          model: target.model ?? 'gpt-4o',
           max_tokens: 4096,
           stream: true,
           messages: [
@@ -1355,9 +1330,9 @@ export function createServer(vaultRoot: string, port: number): void {
           const delta = chunk.choices[0]?.delta?.content;
           if (delta) send({ type: 'token', token: delta });
         }
-      } else if (isOllama) {
-        const baseUrl = userConfig.query_base_url ?? 'http://localhost:11434';
-        const ollamaModel = modelName ?? userConfig.query_model ?? 'llama3';
+      } else if (target.provider === 'ollama') {
+        const baseUrl = target.baseUrl ?? process.env['OLLAMA_BASE_URL'] ?? 'http://localhost:11434';
+        const ollamaModel = target.model ?? 'llama3.2';
         const ollamaRes = await fetch(`${baseUrl}/api/chat`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1390,24 +1365,29 @@ export function createServer(vaultRoot: string, port: number): void {
           }
         }
       } else {
-        // Claude streaming (default)
-        const apiKey = userConfig.query_api_key ?? userConfig.api_key ?? process.env['ANTHROPIC_API_KEY'];
-        if (!apiKey) throw new Error('Anthropic API key not found. Add it in Settings → AI Models.');
+        // Claude streaming
+        const apiKey = target.apiKey ?? process.env['ANTHROPIC_API_KEY'];
+        if (!apiKey) throw new Error('Anthropic API key not found. Add it in Settings → Models.');
         const { default: Anthropic } = await import('@anthropic-ai/sdk');
-        const { THINKING_ROOM, checkAnswered } = await import('../providers/claude.js');
+        const { DEFAULT_CLAUDE_MODEL, THINKING_ROOM, checkAnswered, explainClaudeError } = await import('../providers/claude.js');
         const client = new Anthropic({ apiKey });
-        const stream = await client.messages.stream({
-          model: modelName ?? 'claude-sonnet-5-6',
-          max_tokens: 4096 + THINKING_ROOM,
-          system: systemPrompt,
-          messages: [{ role: 'user', content: prompt }],
-        });
-        for await (const event of stream) {
-          if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
-            send({ type: 'token', token: event.delta.text });
+        const model = target.model ?? DEFAULT_CLAUDE_MODEL;
+        try {
+          const stream = await client.messages.stream({
+            model,
+            max_tokens: 4096 + THINKING_ROOM,
+            system: systemPrompt,
+            messages: [{ role: 'user', content: prompt }],
+          });
+          for await (const event of stream) {
+            if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
+              send({ type: 'token', token: event.delta.text });
+            }
           }
+          checkAnswered((await stream.finalMessage()).stop_reason);
+        } catch (err) {
+          throw explainClaudeError(err, model);
         }
-        checkAnswered((await stream.finalMessage()).stop_reason);
       }
 
       send({ type: 'done', sources: sourcesConsulted });
@@ -1433,7 +1413,7 @@ export function createServer(vaultRoot: string, port: number): void {
       const { createProviderFromUserConfig } = await import('../providers/index.js');
       const { loadConfig } = await import('../core/config.js');
       const userConfig = loadConfig(config.configPath);
-      const provider = createProviderFromUserConfig(userConfig);
+      const provider = createProviderFromUserConfig(userConfig, { area: 'ingest' });
       const result = await ingestSource(source, config, provider, { verbose: false });
       res.json(result);
     } catch (err) {
@@ -1805,7 +1785,7 @@ export function createServer(vaultRoot: string, port: number): void {
       res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Content-Type', mime);
       // An SVG opened on its own may hold a script: without this it would run with the app's own rights
-      if (ext === '.svg') res.setHeader('Content-Security-Policy', 'sandbox');
+      if (ext === '.svg') res.setHeader('Content-Security-Policy', "frame-ancestors 'self'; sandbox");
       // With no root, Express refuses a file when any folder above it is hidden, such as a vault in ~/.notes
       res.sendFile(relative(config.rawDir, resolved), { root: config.rawDir });
     } catch (err) {
@@ -2055,7 +2035,7 @@ export function createServer(vaultRoot: string, port: number): void {
       try {
         const pages = listWikiPages(config.wikiDir);
         for (const pagePath of pages) {
-          const page = readWikiPage(pagePath);
+          const page = readPageToShow(pagePath);
           const sources = page.frontmatter['sources'] as string[] | undefined;
           if (sources?.some(s => s.includes(decoded) || s.includes(basename(decoded)))) {
             linkedPages.push({
@@ -2173,15 +2153,8 @@ export function createServer(vaultRoot: string, port: number): void {
       const { targetCategory } = req.body as { targetCategory?: string };
       if (!title || !targetCategory) { res.status(400).json({ error: 'Missing title or targetCategory' }); return; }
 
-      const pages = listWikiPages(config.wikiDir);
-      const titleLower = title.toLowerCase();
-      const slugified = slugify(title);
-      const match = pages.find((p) => {
-        const fileSlug = basename(p, '.md');
-        if (fileSlug === title || fileSlug === slugified) return true;
-        try { return readWikiPage(p).title.toLowerCase() === titleLower; } catch { return false; }
-      });
-      if (!match) { res.status(404).json({ error: 'Page not found' }); return; }
+      const match = pageToChange(req, res, title);
+      if (!match) return;
 
       const destDir = resolve(config.wikiDir, targetCategory);
       if (!isInside(config.wikiDir, destDir)) {
@@ -2193,14 +2166,11 @@ export function createServer(vaultRoot: string, port: number): void {
         res.status(409).json({ error: 'A page with that name already exists in the target category' }); return;
       }
       renameSync(match, destPath);
+      movePageVersions(config.root, match, destPath);
 
       // Update frontmatter category/type
-      let content = readFileSync(destPath, 'utf-8');
-      if (content.match(/^type:\s*.+$/m)) {
-        content = content.replace(/^type:\s*.+$/m, `type: ${targetCategory}`);
-      } else if (content.match(/^category:\s*.+$/m)) {
-        content = content.replace(/^category:\s*.+$/m, `category: ${targetCategory}`);
-      }
+      const content = changeDetails(readFileSync(destPath, 'utf-8'), (details) =>
+        details.replace(/^type:\s*.+$/m.test(details) ? /^type:\s*.+$/m : /^category:\s*.+$/m, (line) => `${line.split(':')[0]}: ${targetCategory}`));
       writeFileSync(destPath, content, 'utf-8');
 
       try {
@@ -2952,7 +2922,7 @@ export function createServer(vaultRoot: string, port: number): void {
       const { loadConfig } = await import('../core/config.js');
       const { appendAuditEntry } = await import('../core/audit-trail.js');
       const userConfig = loadConfig(config.configPath);
-      const provider = createProviderFromUserConfig(userConfig);
+      const provider = createProviderFromUserConfig(userConfig, { area: 'ingest' });
 
       let result;
       try {
@@ -3031,7 +3001,7 @@ export function createServer(vaultRoot: string, port: number): void {
       const { loadConfig } = await import('../core/config.js');
       const { slugify } = await import('../core/vault.js');
       const userConfig = loadConfig(config.configPath);
-      const provider = createProviderFromUserConfig(userConfig);
+      const provider = createProviderFromUserConfig(userConfig, { area: 'ingest' });
 
       const auditActor = 'webhook' as const;
 
@@ -3791,7 +3761,7 @@ export function createServer(vaultRoot: string, port: number): void {
       const { createProviderFromUserConfig } = await import('../providers/index.js');
       const { loadConfig } = await import('../core/config.js');
       const userConfig = loadConfig(config.configPath);
-      const provider = createProviderFromUserConfig(userConfig);
+      const provider = createProviderFromUserConfig(userConfig, { area: 'ingest' });
 
       // Files an earlier sync took in are skipped, so the next sync goes on to the rest
       const { loadManifest, saveManifest, diffManifest, recordIngest } = await import('../core/source-manifest.js');
@@ -4179,7 +4149,7 @@ export function createServer(vaultRoot: string, port: number): void {
       mgr.updateStatus(connectorId, 'syncing');
       try {
         const userConfig = loadConfig(config.configPath);
-        const provider = createProviderFromUserConfig(userConfig);
+        const provider = createProviderFromUserConfig(userConfig, { area: 'ingest' });
         await ingestSource(filePath, config, provider, { verbose: false });
         mgr.updateStatus(connectorId, 'active', { lastSyncAt: new Date().toISOString() });
       } catch {
@@ -4305,13 +4275,15 @@ export function createServer(vaultRoot: string, port: number): void {
 
   // DELETE /api/privacy/data — delete ALL vault data (with confirmation token)
   // Requires body: { confirm: "DELETE ALL DATA" }
-  app.delete('/api/privacy/data', (req, res) => {
+  app.delete('/api/privacy/data', async (req, res) => {
     try {
       const body = req.body as { confirm?: string };
       if (body.confirm !== 'DELETE ALL DATA') {
         res.status(400).json({ error: 'Must include { confirm: "DELETE ALL DATA" } in request body' });
         return;
       }
+      const { pipelineEvents } = await import('../core/pipeline-events.js');
+      pipelineEvents.forgetRuns();
       const deleted = deleteAllVaultData(vaultRoot);
       res.json({ deleted, count: deleted.length });
     } catch (err) {
@@ -4346,7 +4318,7 @@ export function createServer(vaultRoot: string, port: number): void {
       const { createProviderFromUserConfig } = await import('../providers/index.js');
       const { loadConfig } = await import('../core/config.js');
       const userConfig = loadConfig(config.configPath);
-      const provider = createProviderFromUserConfig(userConfig);
+      const provider = createProviderFromUserConfig(userConfig, { area: 'ingest' });
 
       const ingestResults: Array<{ title: string; pagesUpdated: number }> = [];
 

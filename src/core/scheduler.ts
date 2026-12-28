@@ -650,7 +650,7 @@ export class AutomationScheduler extends EventEmitter {
     const { createProviderFromUserConfig } = await import('../providers/index.js');
     const { loadConfig } = await import('./config.js');
     const userConfig = loadConfig(this.config.configPath);
-    const provider = createProviderFromUserConfig(userConfig);
+    const provider = createProviderFromUserConfig(userConfig, { area: 'ingest' });
 
     let ingested = 0;
     let errors = 0;
@@ -721,7 +721,7 @@ export class AutomationScheduler extends EventEmitter {
             const { createProviderFromUserConfig } = await import('../providers/index.js');
             const { loadConfig } = await import('./config.js');
             const userConfig = loadConfig(this.config.configPath);
-            const provider = createProviderFromUserConfig(userConfig);
+            const provider = createProviderFromUserConfig(userConfig, { area: 'ingest' });
             // Another ingest copied this file into raw/ after it read it: the wiki has it already
             if (isIngested(filePath, lastIngestedAt(this.config))) {
               this.emitAutomationEvent('pipeline-watcher', 'idle', `Already in the wiki: ${basename(filePath)}`);

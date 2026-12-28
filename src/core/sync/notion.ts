@@ -104,7 +104,8 @@ function slugify(t: string): string {
 }
 
 function frontmatter(notionId: string, edited: string, title: string): string {
-  return `---\ntitle: "${title.replace(/"/g, '\\"')}"\naddedBy: connector\nsource: notion\nnotionId: "${notionId}"\nlastEditedTime: "${edited}"\nsyncedAt: "${new Date().toISOString()}"\n---\n`;
+  // A JSON string is a valid YAML string, with quotes and backslashes escaped
+  return `---\ntitle: ${JSON.stringify(title)}\naddedBy: connector\nsource: notion\nnotionId: "${notionId}"\nlastEditedTime: "${edited}"\nsyncedAt: "${new Date().toISOString()}"\n---\n`;
 }
 
 async function fetchBlocks(pageId: string, token: string): Promise<NotionBlock[]> {

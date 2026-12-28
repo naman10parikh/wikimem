@@ -41,7 +41,8 @@ interface PageMeta {
 
 export function publishWiki(vaultRoot: string, options: PublishOptions): PublishResult {
   const config = getVaultConfig(vaultRoot);
-  const pages = listWikiPages(config.wikiDir);
+  // Never the log: it holds every question a person asked and where their files are
+  const pages = listWikiPages(config.wikiDir).filter((pagePath) => pagePath !== config.logPath);
 
   if (pages.length === 0) {
     return { pagesPublished: 0, filesWritten: 0, outputDir: options.outDir, formats: [] };

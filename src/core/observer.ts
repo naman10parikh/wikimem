@@ -766,7 +766,7 @@ async function detectSemanticContradictions(
     const { loadConfig } = await import('./config.js');
     const { createProviderFromUserConfig } = await import('../providers/index.js');
     const userConfig = loadConfig(configPath);
-    const provider = createProviderFromUserConfig(userConfig, { model });
+    const provider = createProviderFromUserConfig(userConfig, { model, area: 'observer' });
 
     for (const [a, b] of pairs) {
       try {
@@ -978,7 +978,7 @@ async function findSerendipitousConnections(
     const { loadConfig } = await import('./config.js');
     const { createProviderFromUserConfig } = await import('../providers/index.js');
     const userConfig = loadConfig(configPath);
-    const provider = createProviderFromUserConfig(userConfig, { model });
+    const provider = createProviderFromUserConfig(userConfig, { model, area: 'observer' });
 
     for (const [pathA, pathB] of pairs) {
       try {
@@ -1387,7 +1387,7 @@ Return the improved complete page content.`;
       let improved: string;
 
       const { createProviderFromUserConfig } = await import('../providers/index.js');
-      const provider = createProviderFromUserConfig(userConfig, { model: options.model });
+      const provider = createProviderFromUserConfig(userConfig, { model: options.model, area: 'observer' });
       const response = await provider.chat([
         { role: 'user', content: prompt },
       ], { systemPrompt: IMPROVE_SYSTEM_PROMPT, maxTokens: IMPROVE_MAX_TOKENS });
