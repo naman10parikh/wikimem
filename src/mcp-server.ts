@@ -26,7 +26,6 @@
  *   wikimem_lint             — Run wiki health check, returns structured issues
  */
 
-import { createInterface } from 'node:readline';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -760,10 +759,9 @@ export async function startMcpServer(vault: string): Promise<void> {
   // All startup noise goes to stderr.
   process.stderr.write(`[wikimem-mcp] Starting. Vault: ${vaultRoot}\n`);
 
-  const rl = createInterface({ input: process.stdin, terminal: false });
   const running = new Set<Promise<void>>();
 
-  rl.on('line', (line) => {
+  const onLine = (line: string): void => {
     const trimmed = line.trim();
     if (!trimmed) return;
 
@@ -797,9 +795,18 @@ export async function startMcpServer(vault: string): Promise<void> {
       })
       .finally(() => { running.delete(job); });
     running.add(job);
-  });
+  };
 
-  rl.on('close', () => {
+  // Not node:readline: it also ends a line at U+2028 and U+2029, which JSON allows inside a text.
+  let rest = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk: string) => {
+    const lines = (rest + chunk).split('\n');
+    rest = lines.pop() ?? '';
+    lines.forEach(onLine);
+  });
+  process.stdin.on('end', () => {
+    onLine(rest);
     process.stderr.write('[wikimem-mcp] stdin closed, shutting down.\n');
     // Answer the requests that are still running before leaving
     void Promise.allSettled([...running]).then(() => process.exit(0));

@@ -44,7 +44,7 @@ describe('stdio MCP server when stdin closes', () => {
     expect(events).toEqual(['reply', 'exit']);
   });
 
-  it('refuses a line that holds only null, and goes on', async () => {
+  it('refuses a line that holds only null, answers one with a line separator in its text, and goes on', async () => {
     const stdin = new PassThrough();
     Object.defineProperty(process, 'stdin', { value: stdin, configurable: true });
     let printed = '';
@@ -56,9 +56,11 @@ describe('stdio MCP server when stdin closes', () => {
     vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
 
     await startMcpServer(process.cwd());
-    stdin.end('null\n12\n[]\n{"jsonrpc":"2.0","id":8,"method":"tools/list"}\n');
+    const method = ['one', 'two'].join(String.fromCharCode(0x2028, 0x2029));
+    stdin.end(`null\n12\n[]\n${JSON.stringify({ jsonrpc: '2.0', id: 7, method })}\n{"jsonrpc":"2.0","id":8,"method":"tools/list"}`);
 
     await vi.waitFor(() => expect(printed).toContain('"id":8'), { timeout: 3000 });
     expect(printed.match(/"code":-32600/g)).toHaveLength(3);
+    expect(printed.match(/"id":7/g)).toHaveLength(1);
   });
 });
