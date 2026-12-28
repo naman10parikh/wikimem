@@ -3,6 +3,7 @@ import { join, relative } from 'node:path';
 import { simpleGit, type SimpleGit, type StatusResult } from 'simple-git';
 import type { VaultConfig } from './vault.js';
 import { listWikiPages, wikilinkTarget } from './vault.js';
+import { ensureVaultGitignore } from './privacy.js';
 
 export interface GitConfig {
   enabled: boolean;
@@ -98,10 +99,11 @@ export async function autoCommit(
 
   // The vault may be a folder in a larger repository: '.' keeps the user's other work out of this commit
   const git = getGit(vaultRoot);
+  if ((await git.status(['.'])).files.length === 0) return null;
+
+  // 'add .' takes in all that is not ignored, and a folder that `init` did not make may ignore nothing: keep sources and keys out
+  ensureVaultGitignore(vaultRoot);
   const status = await git.status(['.']);
-
-  if (status.files.length === 0) return null;
-
   await git.add('.');
 
   const prefix = automation === 'manual' ? 'feat(manual)' :

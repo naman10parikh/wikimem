@@ -13,8 +13,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import matter from 'gray-matter';
-import { readWikiPage } from '../vault.js';
+import { parsePage, readWikiPage } from '../vault.js';
 import type { LLMProvider } from '../../providers/types.js';
 
 export interface WikiSummaryResult {
@@ -282,7 +281,7 @@ export function readIndexContent(wikiDir: string): string | null {
 
 /** Parse INDEX.md and return body (content after frontmatter). */
 export function parseIndex(raw: string): { frontmatter: Record<string, unknown>; body: string } {
-  const parsed = matter(raw);
+  const parsed = parsePage(raw);
   return { frontmatter: parsed.data, body: parsed.content };
 }
 

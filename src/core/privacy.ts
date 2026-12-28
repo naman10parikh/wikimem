@@ -163,7 +163,7 @@ export function markPrivacyAccepted(vaultRoot: string): void {
 
 // ── Delete all data ───────────────────────────────────────────────────────────
 
-import { rmSync, readdirSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 
 /**
  * Permanently delete all vault data: wiki pages, raw files, tokens,
@@ -179,27 +179,12 @@ export function deleteAllVaultData(vaultRoot: string): string[] {
   const targets = [
     join(vaultRoot, 'raw'),
     join(vaultRoot, 'wiki'),
-    join(vaultRoot, '.wikimem', 'tokens.json'),
-    join(vaultRoot, '.wikimem', 'api-keys.json'),
-    join(vaultRoot, '.wikimem', 'observer-experiment-log.json'),
-    join(vaultRoot, '.wikimem', 'privacy-accepted.json'),
+    join(vaultRoot, '.wikimem'), // the whole folder: its history, page versions and reports hold copies of the pages
+    join(vaultRoot, '.wikimem-repos'), // copies of the connected repositories
     join(vaultRoot, '.wikimem-manifest.json'), // or a later sync would skip every file as already taken in
     join(vaultRoot, 'AGENTS.md'),
     join(vaultRoot, 'config.yaml'),
   ];
-
-  // Also delete any *.log files inside .wikimem/
-  const wikimemDir = join(vaultRoot, '.wikimem');
-  if (existsSync(wikimemDir)) {
-    try {
-      const entries = readdirSync(wikimemDir);
-      for (const entry of entries) {
-        if (entry.endsWith('.log') || entry.endsWith('.json')) {
-          targets.push(join(wikimemDir, entry));
-        }
-      }
-    } catch { /* non-fatal */ }
-  }
 
   for (const target of targets) {
     if (existsSync(target)) {

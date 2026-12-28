@@ -17,9 +17,8 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import matter from 'gray-matter';
 import cron from 'node-cron';
-import { listWikiPages, readWikiPage, wikilinkTarget } from './vault.js';
+import { listWikiPages, parsePage, readWikiPage, wikilinkTarget } from './vault.js';
 import type { VaultConfig } from './vault.js';
 import { appendAuditEntry } from './audit-trail.js';
 import { runKarp003 } from './observer-patterns/karp-003-categorize.js';
@@ -1413,8 +1412,8 @@ Return the improved complete page content.`;
         ? null
         : improved.trim().match(/^(`{3,})(?:markdown|md)?[ \t]*\r?\n([\s\S]*)\n\1$/i);
       const newPage = (fenced?.[2] ?? improved).trim();
-      const newFrontmatter = matter(newPage).data;
-      const lostFrontmatter = Object.keys(matter(fullContent).data).some((key) => !(key in newFrontmatter));
+      const newFrontmatter = parsePage(newPage).data;
+      const lostFrontmatter = Object.keys(parsePage(fullContent).data).some((key) => !(key in newFrontmatter));
       if (newPage && !cutOff && !lostFrontmatter && newPage.length >= fullContent.trim().length) {
         writeFileSync(weak.page, newPage, 'utf-8');
         // Re-score to get newScore

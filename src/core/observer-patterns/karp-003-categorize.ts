@@ -14,7 +14,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import matter from 'gray-matter';
-import { readWikiPage } from '../vault.js';
+import { parsePage, readWikiPage } from '../vault.js';
 import type { LLMProvider } from '../../providers/types.js';
 
 export type Category =
@@ -146,9 +146,9 @@ function pickCategory(
 function writeCategoryToPage(pagePath: string, category: Category): void {
   const raw = readFileSync(pagePath, 'utf-8');
   // Passing options skips gray-matter's cache, which returns broken YAML as empty data on a second read
-  const { data, content } = matter(raw, {});
+  const { data, content } = parsePage(raw, {});
   data['category'] = category;
-  const output = matter.stringify(content, data);
+  const output = matter.stringify({ content }, data);
   writeFileSync(pagePath, output, 'utf-8');
 }
 

@@ -52,9 +52,26 @@ export function ensureVaultDirs(config: VaultConfig): void {
   }
 }
 
+/**
+ * Splits a page into its details (front matter) and its text. gray-matter takes the word after the first --- for a
+ * language and runs what follows "---js" as a program, but a page can hold text from anyone: only YAML and JSON are
+ * read, and every other start is text. So is a first block without details, such as a heading between two rules.
+ * Pass {} as options to skip gray-matter's cache.
+ */
+export function parsePage(raw: string, options?: object): Pick<matter.GrayMatterFile<string>, 'data' | 'content'> {
+  const text = raw.replace(/^\u{feff}/u, '');
+  const language = /^---([^\r\n]*)/.exec(text)?.[1]?.trim() ?? '';
+  if (/^(ya?ml|json)?$/.test(language)) {
+    const { data, content } = matter(text, options);
+    const isMap = Object.prototype.toString.call(data) === '[object Object]';
+    if (isMap && (Object.keys(data).length > 0 || /^---\s*\n---/.test(text))) return { data, content };
+  }
+  return { data: {}, content: text };
+}
+
 export function readWikiPage(filePath: string): WikiPage {
   const raw = readFileSync(filePath, 'utf-8');
-  const { data, content } = matter(raw);
+  const { data, content } = parsePage(raw);
   const wikilinks = extractWikilinks(content);
   const wordCount = content.split(/\s+/).filter(Boolean).length;
   // YAML reads `title: 1984` as a number and `title: 2026-01-05` as a Date
@@ -80,7 +97,8 @@ export function writeWikiPage(
   if (!existsSync(dir)) {
     mkdirSync(dir, { recursive: true });
   }
-  const output = matter.stringify(content, frontmatter);
+  // As an object: in a bare string, gray-matter takes lines between two rules (---) at the start for front matter
+  const output = matter.stringify({ content }, frontmatter);
   writeFileSync(filePath, output, 'utf-8');
 }
 
@@ -122,17 +140,21 @@ export function writeWikiPageVersioned(
 
   // If the page already exists, archive the current content as a version
   if (existsSync(filePath)) {
+    let existing: Pick<WikiPage, 'content' | 'frontmatter'>;
     try {
-      const existing = readWikiPage(filePath);
-      versions.push({
-        version: versions.length + 1,
-        timestamp: (existing.frontmatter['updated'] as string) ?? (existing.frontmatter['learned_at'] as string) ?? now,
-        content: existing.content,
-        frontmatter: existing.frontmatter,
-        source: (existing.frontmatter['sources'] as string[])?.[0],
-        actor: (existing.frontmatter['added_by'] as string) ?? 'unknown',
-      });
-    } catch { /* file exists but unreadable — skip archival */ }
+      existing = readWikiPage(filePath);
+    } catch {
+      // Broken front matter (a colon in a title is enough): keep the whole file, since the new page replaces it
+      existing = { content: readFileSync(filePath, 'utf-8'), frontmatter: {} };
+    }
+    versions.push({
+      version: versions.length + 1,
+      timestamp: (existing.frontmatter['updated'] as string) ?? (existing.frontmatter['learned_at'] as string) ?? now,
+      content: existing.content,
+      frontmatter: existing.frontmatter,
+      source: (existing.frontmatter['sources'] as string[])?.[0],
+      actor: (existing.frontmatter['added_by'] as string) ?? 'unknown',
+    });
   }
 
   const newVersion = versions.length + 1;
