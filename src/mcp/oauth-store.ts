@@ -14,6 +14,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from 'n
 import { dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 
+import { isSameSecret } from './oauth-helpers.js';
+
 export interface RegisteredClient {
   client_id: string;
   client_id_issued_at: number;
@@ -173,8 +175,8 @@ export function pruneExpiredRefreshTokens(): void {
 
 /**
  * Remember which scopes each client has already been allowed in the current
- * server process so a second authorize request for the same access bypasses the
- * consent screen. A scope the user has not seen yet always asks again.
+ * server process so a second authorize request from this computer for the same
+ * access bypasses the consent screen. A scope the user has not seen yet always asks again.
  * Local-single-user only — this is not a long-lived grant.
  */
 const sessionApprovedScopes = new Map<string, Set<string>>();
@@ -189,4 +191,30 @@ export function recordSessionApproval(clientId: string, scope: string): void {
   const approved = sessionApprovedScopes.get(clientId) ?? new Set<string>();
   for (const s of scope.split(/\s+/).filter(Boolean)) approved.add(s);
   sessionApprovedScopes.set(clientId, approved);
+}
+
+// ─── Approval code ─────────────────────────────────────────────────────────
+
+/** 32 letters and digits that nobody mixes up. Eight of them make 40 random bits, far too many to try. */
+const CODE_LETTERS = '123456789ABCDEFGHJKMNPQRSTUVWXYZ';
+const newApprovalCode = (): string => Array.from(randomBytes(8), (byte) => CODE_LETTERS[byte % 32]).join('');
+
+let approvalCode = newApprovalCode();
+let wrongTries = 0;
+
+/** What the owner reads in the terminal and types on the consent page when an app comes from outside this computer */
+export function getApprovalCode(): string {
+  return approvalCode;
+}
+
+/** True for the right code only. After 5 wrong ones the code changes and is printed again. */
+export function isApprovalCode(typed: string | undefined): boolean {
+  if (!typed) return false;
+  const isRight = isSameSecret(String(typed).trim().toUpperCase(), approvalCode);
+  if (!isRight && ++wrongTries === 5) {
+    approvalCode = newApprovalCode();
+    wrongTries = 0;
+    console.log(`  5 wrong tries, so there is a new approval code for apps outside this computer: ${approvalCode}`);
+  }
+  return isRight;
 }

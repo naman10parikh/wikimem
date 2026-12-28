@@ -230,10 +230,12 @@ export class ConnectorManager extends EventEmitter {
 
   /** Clone a remote git repo to the vault's connectors directory */
   async cloneRepo(url: string, targetPath: string): Promise<{ success: boolean; error?: string }> {
+    // Git reads a leading dash as an option
+    if (url.startsWith('-')) return { success: false, error: `Invalid repository address: ${url}` };
     const connectorsDir = join(this.vaultRoot, '.wikimem-repos');
     if (!existsSync(connectorsDir)) mkdirSync(connectorsDir, { recursive: true });
 
-    const result = spawnSync('git', ['clone', '--depth', '1', url, targetPath], {
+    const result = spawnSync('git', ['clone', '--depth', '1', '--', url, targetPath], {
       encoding: 'utf-8', timeout: 60000,
     });
     if (result.status !== 0) {

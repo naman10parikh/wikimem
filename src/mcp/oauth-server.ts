@@ -12,7 +12,7 @@
  * Wire these into an Express app via `registerOAuthRoutes(app, vaultRoot)`.
  */
 
-import type { Express, Request } from 'express';
+import type { Express, Request, Response } from 'express';
 import { randomBytes } from 'node:crypto';
 
 import {
@@ -37,6 +37,8 @@ import {
 import {
   applyCorsHeaders,
   computeIssuer,
+  isFromAnotherSite,
+  isFromThisComputer,
   isValidRedirectUri,
   pkceVerifies,
   renderConsentPage,
@@ -50,6 +52,7 @@ import {
   saveRefreshToken,
   consumeRefreshToken,
   hasSessionApproval,
+  isApprovalCode,
   recordSessionApproval,
   pruneExpiredAuthorizationCodes,
   pruneExpiredRefreshTokens,
@@ -79,6 +82,18 @@ function isCrossSiteSubmit(req: Request, issuer: string): boolean {
   } catch {
     return true; // opaque ("null") or malformed origin
   }
+}
+
+/** The owner's own browser or script on this computer. Everybody else needs the approval code. */
+function isOwner(req: Request): boolean {
+  return isFromThisComputer(req) && !isFromAnotherSite(req);
+}
+
+function sendConsentPage(res: Response, params: Parameters<typeof renderConsentPage>[0]): void {
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  // Inside a frame, another website could hide this page and borrow the owner's click
+  res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+  res.send(renderConsentPage(params));
 }
 
 export function registerOAuthRoutes(app: Express, opts: OAuthRouteOptions): void {
@@ -232,8 +247,9 @@ export function registerOAuthRoutes(app: Express, opts: OAuthRouteOptions): void
       return;
     }
 
-    // Auto-approve path — CI/tests skip the consent screen.
-    if (autoApprove || hasSessionApproval(clientId, scope)) {
+    // On this computer the page is skipped for access that was allowed before, and in tests and CI. Through a tunnel
+    // anybody can ask in the name of an approved app, so there every approval needs the code.
+    if ((autoApprove && isOwner(req)) || (isFromThisComputer(req) && hasSessionApproval(clientId, scope))) {
       const code = randomBytes(24).toString('hex');
       saveAuthorizationCode({
         code,
@@ -254,7 +270,7 @@ export function registerOAuthRoutes(app: Express, opts: OAuthRouteOptions): void
       return;
     }
 
-    const html = renderConsentPage({
+    sendConsentPage(res, {
       clientName: client.client_name,
       clientId,
       redirectUri,
@@ -264,9 +280,8 @@ export function registerOAuthRoutes(app: Express, opts: OAuthRouteOptions): void
       state,
       resource,
       formAction: OAUTH_AUTHORIZE_PATH,
+      needsCode: !isFromThisComputer(req),
     });
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.status(200).send(html);
   });
 
   app.post(OAUTH_AUTHORIZE_PATH, (req, res) => {
@@ -304,6 +319,24 @@ export function registerOAuthRoutes(app: Express, opts: OAuthRouteOptions): void
       target.searchParams.set('error', 'access_denied');
       if (state) target.searchParams.set('state', state);
       res.redirect(302, target.toString());
+      return;
+    }
+
+    const typed = body['approval_code'];
+    if (!isOwner(req) && !isApprovalCode(typed)) {
+      sendConsentPage(res.status(403), {
+        clientName: client.client_name,
+        clientId,
+        redirectUri,
+        scope,
+        codeChallenge,
+        codeChallengeMethod: 'S256',
+        state,
+        resource,
+        formAction: OAUTH_AUTHORIZE_PATH,
+        needsCode: true,
+        isCodeWrong: Boolean(typed),
+      });
       return;
     }
 

@@ -23,6 +23,11 @@ All notable changes to wikimem are documented here.
 
 ### Security
 
+- **An approval code for apps outside your computer** — `wikimem serve` prints it in its terminal, and the consent page asks for it. Before, anyone who reached the page could click Allow.
+- **The web app answers only on your own machine** — it listens on 127.0.0.1 and refuses other websites, other host names and requests that a tunnel passed on. `/mcp`, its sign-in and the webhooks still answer.
+- **Text in a page never runs** — HTML from a page, a source or a model's answer is cleaned, in the app and in the published site, and a page is never run as a program.
+- **Webhooks need the key in their address** — from outside your computer all of them do, and the ingest webhook always does.
+- **Scripts from the web run only as the exact file we chose** — each has a fixed version and an integrity hash.
 - **`/mcp` endpoint protected** — Bearer token validated (audience claim = canonical URI, scope check). 401 + WWW-Authenticate pointer to resource_metadata URL on missing/invalid token (RFC 9728).
 - **OAuth code-verifier hash check** — PKCE S256 enforced at token endpoint.
 - **Refresh token rotation** — old refresh token invalidated on new issuance (OAuth 2.1 §4.3.1 compliance).

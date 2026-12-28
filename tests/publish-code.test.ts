@@ -38,6 +38,10 @@ describe('publishWiki code', () => {
     expect(html).toContain('<p>After.</p>');
   });
 
+  it('keeps inline code inside a wikilink', () => {
+    expect(publishPage('See [[`x < y`]].\n')).toContain('<span class="wiki-link broken"><code>x &lt; y</code></span>');
+  });
+
   it('escapes HTML in inline code', () => {
     const html = publishPage('Put it in a `<script>` tag, then **stop**.\n');
     expect(html).toContain('<p>Put it in a <code>&lt;script&gt;</code> tag, then <strong>stop</strong>.</p>');

@@ -171,7 +171,7 @@ WikiMem exposes itself as a Claude Connector over MCP. In Claude.ai:
 1. Run `wikimem serve` (or publicly reachable tunnel via ngrok)
 2. Claude.ai → Settings → Custom Connectors → Add
 3. Paste `https://<your-host>/mcp`
-4. DCR auto-registers, OAuth 2.1 + PKCE flow, user clicks Allow once
+4. DCR auto-registers, OAuth 2.1 + PKCE flow. The user types the approval code that `wikimem serve` shows in its terminal, then clicks Allow
 5. Your 19+ WikiMem tools (wikimem_search, wikimem_ingest, wikimem_ask, wikimem_lint, wikimem_list_connectors, …) are now available IN Claude
 
 **Endpoints** (RFC 9728 + 7591 compliant): `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`, `POST /mcp`.

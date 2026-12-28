@@ -225,6 +225,8 @@ export async function createBranch(
   const git = getGit(vaultRoot);
 
   try {
+    // Git reads a leading dash as an option, and -D would delete the branch named next to it
+    if (branchName.startsWith('-') || fromHash?.startsWith('-')) throw new Error(`Invalid branch name or commit: ${branchName}`);
     if (fromHash) {
       await git.raw(['branch', branchName, fromHash]);
       return { created: true, message: `Created branch ${branchName} from ${fromHash.substring(0, 7)}` };
@@ -304,6 +306,8 @@ export async function restoreToCommit(
   const branchName = `wiki/restore-${commitHash.substring(0, 7)}`;
 
   try {
+    // Git reads a leading dash as an option, and -f would discard every uncommitted edit
+    if (commitHash.startsWith('-')) throw new Error(`Invalid commit: ${commitHash}`);
     await git.checkout(['-b', branchName, commitHash]);
     return {
       restored: true,
@@ -526,6 +530,8 @@ export async function getDiffSummary(
   }
 
   try {
+    // Git reads a leading dash as an option, and --output=<file> would write that file
+    if (base.startsWith('-')) throw new Error(`Invalid branch name: ${base}`);
     const range = `${base}...${current}`;
     const diff = await git.diffSummary([range]);
     // Line counts cannot tell a new page from one that only gained lines, so ask git which is which

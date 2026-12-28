@@ -1,9 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { simpleGit } from 'simple-git';
-import { getGitDiff, getParsedDiff } from '../src/core/git.js';
+import { getDiffSummary, getGitDiff, getParsedDiff } from '../src/core/git.js';
 
 describe('git diff with an option in place of a commit', () => {
   let dir: string;
@@ -33,6 +33,12 @@ describe('git diff with an option in place of a commit', () => {
     await expect(getGitDiff(root, `--output=${target}`)).rejects.toThrow('Invalid commit');
     await expect(getParsedDiff(root, `--output=${target}`)).rejects.toThrow('Invalid commit');
     expect(readFileSync(target, 'utf-8')).toBe('keep me');
+  });
+
+  it('writes no file for a summary against an option', async () => {
+    await simpleGit(root).checkoutLocalBranch('work');
+    await getDiffSummary(root, `--output=${join(dir, 'new')}`);
+    expect(readdirSync(dir).sort()).toEqual(['mine.txt', 'vault']);
   });
 
   it('still shows a real commit', async () => {

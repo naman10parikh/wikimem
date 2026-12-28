@@ -11,6 +11,8 @@ WikiMem exposes two webhook endpoints that AgentDial routes to:
 | Email | `POST /api/agentdial/email` | Ingest email body into wiki |
 | Slack | `POST /api/agentdial/slack` | Answer questions from wiki |
 
+When AgentDial runs on another computer, or the messages come in through a tunnel, add `?key=…` to both addresses. WikiMem shows the key under Connectors, Webhook. A program on the same computer needs none.
+
 The endpoints accept the webhook payload from AgentDial's gateway, call the existing ingest/query pipeline, and return a `reply` field. AgentDial's gateway delivers that reply back to the channel. WikiMem never calls Slack or AgentMail APIs directly.
 
 ## Privacy Model

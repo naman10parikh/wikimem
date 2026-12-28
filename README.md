@@ -207,14 +207,19 @@ connectors speak:
 3. **Add it in Claude:** [Settings, then Connectors](https://claude.ai/settings/connectors), then **Add Custom
    Connector**, and paste `https://abc.ngrok.app/mcp` (or `http://localhost:3141/mcp` on the same machine). Claude
    fetches `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server`, registers a client
-   at `/oauth/register`, opens `/oauth/authorize` (click **Allow** once), exchanges the code at `/oauth/token`, and
-   calls `/mcp` with the token. All 19 tools appear, and Claude cites pages from your vault.
+   at `/oauth/register`, opens `/oauth/authorize`, exchanges the code at `/oauth/token`, and calls `/mcp` with the
+   token. All 19 tools appear, and Claude cites pages from your vault.
+4. **Approve it.** The page at `/oauth/authorize` asks for an approval code. `wikimem serve` prints it in its
+   terminal at the start, and a new one after 5 wrong tries. Type it and click **Allow**. A page opened at
+   `localhost` on the same machine asks for no code.
+
+Through a tunnel, only `/mcp`, its sign-in and the webhooks answer. The web app answers only on your own machine.
 
 | Variable | Purpose |
 | --- | --- |
 | `WIKIMEM_PUBLIC_URL` | The public issuer and resource URL advertised in the metadata |
 | `WIKIMEM_OAUTH_SECRET` | The HS256 signing key for access tokens. Created and saved to `.wikimem/oauth-secret` (mode `0600`) if unset |
-| `WIKIMEM_OAUTH_AUTO_APPROVE` | Set to `1` to skip the consent screen (tests and CI only) |
+| `WIKIMEM_OAUTH_AUTO_APPROVE` | Set to `1` to skip the consent screen on the same machine (tests and CI only) |
 
 Tokens never leave your machine, and the signing secret stays inside your vault folder.
 

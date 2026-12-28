@@ -51,4 +51,13 @@ describe('two repositories with the same name', () => {
     expect(readFileSync(join(second.path, 'README.md'), 'utf-8')).toBe('docs of b');
     expect(second.name).toBe('docs');
   });
+
+  it('refuses an address that git would read as an option', async () => {
+    const res = await fetch(`${BASE}/api/connectors`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'git-repo', url: '-h' }),
+    });
+    expect(((await res.json()) as { error: string }).error).toBe('Invalid repository address: -h');
+  });
 });
