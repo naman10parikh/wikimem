@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { join, relative, basename, extname } from 'node:path';
 import matter from 'gray-matter';
@@ -274,7 +275,13 @@ export function slugify(text: string): string {
   return text
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
+    .slice(0, 200) // The same limit: a longer name would not fit
     .replace(/^-|-$/g, '');
+}
+
+/** A page's file name. A title with no letters or digits, such as "===", has an empty slug: it gets a hash, not ".md" */
+export function pageFileName(title: string): string {
+  return `${slugify(title) || `untitled-${createHash('sha256').update(title).digest('hex').slice(0, 12)}`}.md`;
 }
 
 export function toWikilink(title: string): string {

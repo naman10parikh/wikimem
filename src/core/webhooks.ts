@@ -1,4 +1,5 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { slugify } from './vault.js';
 
 export interface WebhookPayload {
   provider: string;
@@ -276,6 +277,16 @@ export function parseGenericWebhook(
   } catch {
     return null;
   }
+}
+
+// ── File name ───────────────────────────────────────────────────────────────
+
+export function webhookFileName(payload: WebhookPayload, markdown: string): string {
+  // Hash of the delivery: two events never share a file, and a redelivery of one event still does
+  const deliveryId = createHash('sha256').update(payload.rawBody ?? markdown).digest('hex').slice(0, 12);
+  // The sender chooses the event: "../" in it would leave the folder, and a long one would not fit in a name
+  const event = `${payload.provider}-${payload.event}`.replace(/[^\w.-]+/g, '-').slice(0, 60);
+  return `${event}-${slugify(payload.title.substring(0, 40))}-${deliveryId}.md`;
 }
 
 // ── Markdown conversion ─────────────────────────────────────────────────────

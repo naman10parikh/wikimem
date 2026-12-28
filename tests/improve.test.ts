@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { improveWiki } from '../src/core/improve.js';
@@ -47,5 +47,29 @@ describe('improve', () => {
     expect(prompts).toHaveLength(1);
     expect(prompts[0]).toContain('Create a wiki page for "Vector Search".');
     expect(prompts[0]).toContain('From "Notes"');
+  });
+
+  it('makes a page for a broken link in another alphabet, and for a very long one', async () => {
+    const provider: LLMProvider = {
+      name: 'stub',
+      async chat() {
+        return { content: 'It finds near neighbours.', model: 'stub', tokensUsed: { input: 0, output: 0 } };
+      },
+      async isAvailable() {
+        return true;
+      },
+    };
+    const config = getVaultConfig(root);
+    const links = ['word '.repeat(75).trim(), 'Поиск по векторам'];
+    writeWikiPage(join(config.wikiDir, 'notes.md'), `We compared [[${links.join(']] with [[')}]].`, {
+      title: 'Notes',
+      summary: 'Notes on search',
+    });
+
+    await improveWiki(config, provider, { threshold: 101, dryRun: false });
+
+    const concepts = join(config.wikiDir, 'concepts');
+    const made = existsSync(concepts) ? readdirSync(concepts).map((f) => readWikiPage(join(concepts, f)).title) : [];
+    expect(made.sort()).toEqual(links);
   });
 });

@@ -833,7 +833,7 @@ export async function handleGetReport(
   vaultRoot: string,
   args: Record<string, unknown>,
 ): Promise<unknown> {
-  const { getObserverReportsDir } = await import('./core/observer.js');
+  const { getObserverReportsDir, listObserverReports } = await import('./core/observer.js');
   const reportsDir = getObserverReportsDir(vaultRoot);
 
   if (!existsSync(reportsDir)) {
@@ -848,9 +848,9 @@ export async function handleGetReport(
   let reportFile: string | null = null;
 
   if (dateArg) {
-    const target = join(reportsDir, `${dateArg}.json`);
-    if (existsSync(target)) {
-      reportFile = target;
+    // Only a listed name, never a path such as "../tokens"
+    if (listObserverReports(vaultRoot).includes(`${dateArg}.json`)) {
+      reportFile = join(reportsDir, `${dateArg}.json`);
     } else {
       return {
         found: false,
