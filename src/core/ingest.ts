@@ -3,7 +3,7 @@ import { join, basename, extname, resolve, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { LLMProvider, LLMResponse } from '../providers/types.js';
 import type { VaultConfig } from './vault.js';
-import { readWikiPage, writeWikiPage, writeWikiPageVersioned, listWikiPages, pageFileName, slugify } from './vault.js';
+import { parsePage, readWikiPage, writeWikiPage, writeWikiPageVersioned, listWikiPages, pageFileName, slugify } from './vault.js';
 import { updateIndex } from './index-manager.js';
 import { appendLog } from './log-manager.js';
 import { getPrompt } from './pipeline-prompts.js';
@@ -353,6 +353,7 @@ async function _ingestSourceInner(
     const confidence = computeConfidence(page, rawPath, response.model ?? 'unknown');
 
     const frontmatterData: Record<string, unknown> = {
+      ...page.details,
       title: page.title,
       type: pageCategory,
       created: now,
@@ -677,6 +678,8 @@ interface ParsedPage {
   tags: string[];
   summary: string;
   tldr: string;
+  /** Front matter that the answer wrote itself */
+  details?: Record<string, unknown>;
   content: string;
 }
 
@@ -728,13 +731,16 @@ function parseLLMPages(response: string): ParsedPage[] {
 
   // If no structured pages found, create a single source page
   if (pages.length === 0 && response.trim().length > 0) {
+    let own: ReturnType<typeof parsePage> = { data: {}, content: response };
+    try { own = parsePage(response); } catch { /* broken front matter stays in the text */ }
     pages.push({
       title: UNTITLED_SOURCE,
       category: 'sources',
       tags: [],
       summary: 'Auto-generated source page',
       tldr: '',
-      content: response,
+      details: own.data,
+      content: own.content,
     });
   }
 

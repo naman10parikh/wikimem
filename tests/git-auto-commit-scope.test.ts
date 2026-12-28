@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { simpleGit, type SimpleGit } from 'simple-git';
 import { autoCommit } from '../src/core/git.js';
+import { ensureVaultGitignore } from '../src/core/privacy.js';
 
 describe('autoCommit in a vault inside a larger repository', () => {
   let repo: string;
@@ -15,6 +16,7 @@ describe('autoCommit in a vault inside a larger repository', () => {
     vault = join(repo, 'notes');
     mkdirSync(join(vault, 'wiki'), { recursive: true });
     writeFileSync(join(vault, 'wiki', 'page.md'), 'v1\n');
+    ensureVaultGitignore(vault);
     git = simpleGit(repo);
     await git.init();
     await git.addConfig('user.name', 'Test');
@@ -41,6 +43,17 @@ describe('autoCommit in a vault inside a larger repository', () => {
     expect(committed.trim().split('\n').sort()).toEqual(['notes/wiki/new.md', 'notes/wiki/page.md']);
     const staged = await git.raw(['diff', '--cached', '--name-only']);
     expect(staged.trim()).toBe('app.txt');
+  });
+
+  it('keeps sources, settings and keys out, in a folder that has no .gitignore', async () => {
+    rmSync(join(vault, '.gitignore'));
+    for (const folder of ['raw', '.wikimem']) mkdirSync(join(vault, folder));
+    for (const file of ['raw/letter.md', 'config.yaml', '.wikimem/tokens.json', 'wiki/new.md']) writeFileSync(join(vault, file), 'private');
+
+    await autoCommit(vault, 'ingest', 'add 1 page');
+
+    const committed = await git.raw(['show', '--name-only', '--format=', 'HEAD']);
+    expect(committed.trim().split('\n')).toEqual(['notes/wiki/new.md']);
   });
 
   it('makes no commit when only files outside the vault changed', async () => {

@@ -3,7 +3,7 @@ import { readFileSync, existsSync, writeFileSync, mkdirSync, readdirSync, statSy
 import { join, resolve, extname, basename, dirname, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomBytes } from 'node:crypto';
-import { getVaultConfig, getVaultStats, ensureVaultDirs, listWikiPages, readWikiPage, writeWikiPage, readPageVersions, slugify, wikilinkTarget } from '../core/vault.js';
+import { getVaultConfig, getVaultStats, ensureVaultDirs, listWikiPages, parsePage, readWikiPage, writeWikiPage, readPageVersions, slugify, wikilinkTarget } from '../core/vault.js';
 import type { VaultConfig } from '../core/vault.js';
 import { getBundledCredentials, getBundledDeviceFlowClientId, hasBundledDefaults } from '../core/oauth-defaults.js';
 import { loadConfig as readUserConfig, type UserConfig } from '../core/config.js';
@@ -345,13 +345,10 @@ export function createServer(vaultRoot: string, port: number): void {
         return;
       }
 
-      // Parse the raw content — if it includes frontmatter, use gray-matter
-      const matter = await import('gray-matter');
-      const parsed = matter.default(content);
-      const finalFrontmatter = frontmatter ?? parsed.data;
-      const finalContent = frontmatter ? content : parsed.content;
+      const parsed = parsePage(content);
+      const finalFrontmatter: Record<string, unknown> = { ...parsed.data, ...frontmatter };
 
-      writeWikiPage(resolved, finalContent, finalFrontmatter);
+      writeWikiPage(resolved, parsed.content, finalFrontmatter);
 
       // Auto-commit if git-initialized
       let commitResult = null;
@@ -454,12 +451,16 @@ export function createServer(vaultRoot: string, port: number): void {
       });
       if (!match) { res.status(404).json({ error: 'Page not found' }); return; }
 
-      writeFileSync(match, content, 'utf-8');
-
-      // Extract title from new content for commit message
-      const matter = await import('gray-matter');
-      const parsed = matter.default(content);
-      const pageTitle = (parsed.data['title'] as string) || title;
+      // The web editor sends only the text it shows: without the details the page has, its title, tags and sources would go
+      let details: Record<string, unknown> = {};
+      try { details = parsePage(content).data; } catch { /* broken front matter is saved as text */ }
+      if (Object.keys(details).length > 0) {
+        writeFileSync(match, content, 'utf-8');
+      } else {
+        details = readWikiPage(match).frontmatter;
+        writeWikiPage(match, content, details);
+      }
+      const pageTitle = (details['title'] as string) || title;
 
       // Auto-commit via git
       try {
@@ -533,7 +534,7 @@ export function createServer(vaultRoot: string, port: number): void {
 
       const matter = await import('gray-matter');
       const raw = readFileSync(match, 'utf-8');
-      const parsed = matter.default(raw);
+      const parsed = parsePage(raw, {});
 
       if (validation_status) parsed.data['validation_status'] = validation_status;
       if (confidence !== undefined) parsed.data['confidence'] = Math.max(0, Math.min(100, confidence));
@@ -548,7 +549,7 @@ export function createServer(vaultRoot: string, port: number): void {
         parsed.data['confidence'] = Math.min(parsed.data['confidence'] ?? 50, 15);
       }
 
-      writeFileSync(match, matter.default.stringify(parsed.content, parsed.data), 'utf-8');
+      writeFileSync(match, matter.default.stringify({ content: parsed.content }, parsed.data), 'utf-8');
 
       try {
         const { autoCommit } = await import('../core/git.js');
@@ -3473,8 +3474,8 @@ export function createServer(vaultRoot: string, port: number): void {
       // Read both pages
       const rawA = readFileSync(pageAPath, 'utf-8');
       const rawB = readFileSync(pageBPath, 'utf-8');
-      const parsedA = matter(rawA);
-      const parsedB = matter(rawB);
+      const parsedA = parsePage(rawA, {});
+      const parsedB = parsePage(rawB, {});
 
       const now = new Date().toISOString().split('T')[0] ?? '';
       const entry = {
@@ -3493,7 +3494,7 @@ export function createServer(vaultRoot: string, port: number): void {
         existing.push({ ...entry });
         parsedA.data['conflicts_resolved'] = existing;
         parsedA.data['updated'] = now;
-        writeFileSync(pageAPath, matter.stringify(parsedA.content, parsedA.data), 'utf-8');
+        writeFileSync(pageAPath, matter.stringify({ content: parsedA.content }, parsedA.data), 'utf-8');
       }
 
       if (resolution === 'keep-b' || resolution === 'merge' || resolution === 'dismiss') {
@@ -3504,7 +3505,7 @@ export function createServer(vaultRoot: string, port: number): void {
         existing.push({ ...entry });
         parsedB.data['conflicts_resolved'] = existing;
         parsedB.data['updated'] = now;
-        writeFileSync(pageBPath, matter.stringify(parsedB.content, parsedB.data), 'utf-8');
+        writeFileSync(pageBPath, matter.stringify({ content: parsedB.content }, parsedB.data), 'utf-8');
       }
 
       // Auto-commit the resolution
