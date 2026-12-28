@@ -10,6 +10,8 @@ export interface LLMResponse {
     input: number;
     output: number;
   };
+  /** The reply stopped at the token limit. The output count cannot tell: it includes the thinking */
+  cutOff?: boolean;
 }
 
 export interface LLMProvider {

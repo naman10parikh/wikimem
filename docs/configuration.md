@@ -18,7 +18,7 @@ model: ~                  # Provider-specific model name, or ~ for default
 # api_key: ~              # Inline API key (prefer env vars instead)
 
 # Provider defaults:
-#   claude  → claude-sonnet-4-20250514   (env: ANTHROPIC_API_KEY)
+#   claude  → claude-sonnet-5-6          (env: ANTHROPIC_API_KEY)
 #   openai  → gpt-4o                     (env: OPENAI_API_KEY)
 #   ollama  → llama3.2                   (env: OLLAMA_BASE_URL)
 
@@ -171,7 +171,7 @@ When a setting is specified in multiple places, the order of precedence is:
 1. **CLI flags** (`-p openai`, `-m gpt-4o-mini`) &mdash; highest priority
 2. **Environment variables** (`ANTHROPIC_API_KEY`)
 3. **config.yaml** (`provider: claude`)
-4. **Defaults** (`claude`, `claude-sonnet-4-20250514`)
+4. **Defaults** (`claude`, `claude-sonnet-5-6`)
 
 ## Example Configurations
 
@@ -222,7 +222,7 @@ processing:
 
 ```yaml
 provider: claude
-model: claude-sonnet-4-20250514
+model: claude-sonnet-5-6
 
 sources:
   - name: "Industry News"

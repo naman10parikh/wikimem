@@ -10425,14 +10425,11 @@
                         color: var(--text-muted);
                       "
                     >
-                      <option value="claude-sonnet-4-20250514">
-                        Claude Sonnet 4
+                      <option value="claude-sonnet-5-6">
+                        Claude Sonnet 5.6
                       </option>
-                      <option value="claude-3-5-sonnet-20241022">
-                        Claude 3.5 Sonnet
-                      </option>
-                      <option value="claude-3-haiku-20240307">
-                        Claude 3 Haiku
+                      <option value="claude-haiku-5-5">
+                        Claude Haiku 5.5
                       </option>
                       <option value="gpt-4o">GPT-4o</option>
                       <option value="gpt-4o-mini">GPT-4o Mini</option>
@@ -16762,14 +16759,16 @@
             const apiKey = "";
             const isCC = company === "claude-code";
             const modelsByCompany = {
-              anthropic: ["claude-sonnet-4-20250514","claude-haiku-4-5-20251001","claude-3-5-sonnet-20241022","claude-3-haiku-20240307"],
+              anthropic: ["claude-sonnet-5-6","claude-haiku-5-5","claude-haiku-4-5-20251001"],
               openai: ["gpt-4o","gpt-4o-mini","gpt-4-turbo","gpt-3.5-turbo"],
               google: ["gemini-2.0-flash","gemini-1.5-pro","gemini-1.5-flash"],
               ollama: ["llama3.1","qwen2.5","mistral","phi3"],
               "claude-code": [],
             };
-            const modelOpts = (modelsByCompany[company] || []).map(m =>
-              `<option value="${m}" ${model === m ? "selected" : ""}>${m}</option>`).join("");
+            const models = modelsByCompany[company] || [];
+            // A model saved by name stays on the list, so that Save does not replace it
+            const modelOpts = (model && !models.includes(model) ? [model, ...models] : models).map(m =>
+              `<option value="${esc(m)}" ${model === m ? "selected" : ""}>${esc(m)}</option>`).join("");
             return `<div class="settings-group" style="padding:16px;background:var(--bg-surface);border:1px solid var(--border-subtle);border-radius:10px;margin-bottom:16px">
               <div style="font-size:13px;font-weight:600;color:var(--text-bright);margin-bottom:2px">${label}</div>
               <div style="font-size:11px;color:var(--text-muted);margin-bottom:12px">${desc}</div>
@@ -16985,7 +16984,7 @@
                 <label class="settings-label">Model for Observer</label>
                 <select class="settings-select" id="auto-observer-model" onchange="saveAutoSetting('observer','model',this.value)">
                   <option value="" selected>Use default (from Provider settings)</option>
-                  <option value="claude-sonnet-4-20250514">Claude Sonnet 4</option>
+                  <option value="claude-sonnet-5-6">Claude Sonnet 5.6</option>
                   <option value="claude-haiku-4-5-20251001">Claude Haiku 4.5</option>
                   <option value="gpt-4o">GPT-4o</option>
                   <option value="gpt-4o-mini">GPT-4o mini</option>
@@ -17856,8 +17855,8 @@
             <label class="settings-label">LLM Model <span style="color:var(--text-muted);font-weight:400">(optional)</span></label>
             <select class="settings-select" id="pipe-step-model">
               <option value="">Use default</option>
-              <option value="claude-sonnet-4-20250514" ${isEdit && existing.model === "claude-sonnet-4-20250514" ? "selected" : ""}>Claude Sonnet 4</option>
-              <option value="claude-3-5-haiku-20241022" ${isEdit && existing.model === "claude-3-5-haiku-20241022" ? "selected" : ""}>Claude 3.5 Haiku</option>
+              <option value="claude-sonnet-5-6" ${isEdit && existing.model === "claude-sonnet-5-6" ? "selected" : ""}>Claude Sonnet 5.6</option>
+              <option value="claude-haiku-5-5" ${isEdit && existing.model === "claude-haiku-5-5" ? "selected" : ""}>Claude Haiku 5.5</option>
               <option value="gpt-4o" ${isEdit && existing.model === "gpt-4o" ? "selected" : ""}>GPT-4o</option>
               <option value="gpt-4o-mini" ${isEdit && existing.model === "gpt-4o-mini" ? "selected" : ""}>GPT-4o Mini</option>
               <option value="llama3" ${isEdit && existing.model === "llama3" ? "selected" : ""}>Llama 3 (Ollama)</option>
@@ -17886,6 +17885,11 @@
           </div>
           <div id="pipe-modal-status" class="settings-status" style="margin-top:8px"></div>
         </div>`;
+        // A model saved by name stays on the list, so that an update does not drop it
+        const modelEl = document.getElementById("pipe-step-model");
+        if (isEdit && existing.model && modelEl.value !== existing.model) {
+          modelEl.add(new Option(existing.model, existing.model, true, true));
+        }
         setTimeout(
           () => document.getElementById("pipe-step-name")?.focus(),
           100,
@@ -18494,7 +18498,7 @@
         const body = {};
         for (const area of ["ingest", "query", "observer"]) {
           const compEl = document.getElementById(area + "-company");
-          const modEl = document.getElementById(area + "-model");
+          const modEl = document.querySelector("#settings-content #" + area + "-model"); // the Ask box is a #query-model too
           const keyEl = document.getElementById(area + "-key");
           if (compEl) body[area + "_company"] = compEl.value;
           if (modEl && modEl.closest("div").style.display !== "none") body[area + "_model"] = modEl.value;
@@ -18550,7 +18554,7 @@
       function onModelCompanyChange(companyKey, modelKey, keyKey, company) {
         const area = companyKey.replace("_company", "");
         const modelsByCompany = {
-          anthropic: ["claude-sonnet-4-20250514","claude-haiku-4-5-20251001","claude-3-5-sonnet-20241022","claude-3-haiku-20240307"],
+          anthropic: ["claude-sonnet-5-6","claude-haiku-5-5","claude-haiku-4-5-20251001"],
           openai: ["gpt-4o","gpt-4o-mini","gpt-4-turbo","gpt-3.5-turbo"],
           google: ["gemini-2.0-flash","gemini-1.5-pro","gemini-1.5-flash"],
           ollama: ["llama3.1","qwen2.5","mistral","phi3"],
@@ -18563,7 +18567,7 @@
         if (modRow) modRow.style.display = isCC ? "none" : "block";
         if (keyRow) keyRow.style.display = isCC ? "none" : "block";
         if (ccNote) ccNote.style.display = isCC ? "block" : "none";
-        const modEl = document.getElementById(area + "-model");
+        const modEl = document.querySelector("#settings-content #" + area + "-model");
         if (modEl) {
           const models = modelsByCompany[company] || [];
           modEl.innerHTML = models.map(m => `<option value="${m}">${m}</option>`).join("");
@@ -19471,7 +19475,7 @@
         btn.innerHTML = '<span class="spinner"></span>';
         result.classList.add("visible");
 
-        const model = modelSelect?.value || "claude-sonnet-4-20250514";
+        const model = modelSelect?.value || "claude-sonnet-5-6";
 
         // Build thread: show prior turns + new question
         const threadEl = result.querySelector(".query-thread") || document.createElement("div");

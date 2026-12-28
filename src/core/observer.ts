@@ -1393,7 +1393,7 @@ Return the improved complete page content.`;
       }
 
       // Improving only adds, so a cut-off or shorter reply has lost part of the page: keep the original
-      const cutOff = response.tokensUsed.output >= IMPROVE_MAX_TOKENS;
+      const cutOff = response.cutOff ?? response.tokensUsed.output >= IMPROVE_MAX_TOKENS;
       // Models often wrap the whole page in a ```markdown fence, which would hide its frontmatter
       const fenced = fullContent.trim().startsWith('```')
         ? null

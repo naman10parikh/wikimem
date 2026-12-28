@@ -192,7 +192,7 @@ Your compiled knowledge becomes ambient context — searchable in any session wi
 
 | Provider | Flag | Default model | Local? |
 |----------|------|---------------|--------|
-| Claude | `-p claude` | claude-sonnet-4-20250514 | No |
+| Claude | `-p claude` | claude-sonnet-5-6 | No |
 | OpenAI | `-p openai` | gpt-4o | No |
 | Ollama | `-p ollama` | llama3.2 | Yes — fully offline |
 
@@ -230,7 +230,7 @@ Ollama mode: no API keys, no network calls, nothing leaves your machine.
 
 ```yaml
 provider: claude
-model: claude-sonnet-4-20250514
+model: claude-sonnet-5-6
 
 sources:
   - name: "HN Front Page"
