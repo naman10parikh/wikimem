@@ -23,13 +23,14 @@ describe('stdio MCP server when stdin closes', () => {
     vi.restoreAllMocks();
   });
 
-  it('answers a running request before it exits', async () => {
+  it('answers a running request, and sends the whole answer, before it exits', async () => {
     const stdin = new PassThrough();
     Object.defineProperty(process, 'stdin', { value: stdin, configurable: true });
     const events: string[] = [];
     vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
-    vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown, sent?: unknown) => {
       if (String(chunk).includes('"id":7')) events.push('reply');
+      if (typeof sent === 'function') setTimeout(() => { events.push('sent'); sent(); }, 20);
       return true;
     });
     vi.spyOn(process, 'exit').mockImplementation((() => { events.push('exit'); }) as never);
@@ -41,7 +42,7 @@ describe('stdio MCP server when stdin closes', () => {
     })}\n`);
 
     await vi.waitFor(() => expect(events).toContain('exit'), { timeout: 3000 });
-    expect(events).toEqual(['reply', 'exit']);
+    expect(events).toEqual(['reply', 'sent', 'exit']);
   });
 
   it('refuses a line that holds only null, answers one with a line separator in its text, and goes on', async () => {
