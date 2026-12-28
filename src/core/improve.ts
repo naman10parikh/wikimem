@@ -2,7 +2,7 @@ import { readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { join, basename, extname } from 'node:path';
 import type { LLMProvider } from '../providers/types.js';
 import type { VaultConfig } from './vault.js';
-import { listWikiPages, readWikiPage, writeWikiPage, getVaultStats, extractWikilinks, wikilinkTarget } from './vault.js';
+import { listWikiPages, readWikiPage, writeWikiPage, getVaultStats, extractWikilinks, slugify, wikilinkTarget } from './vault.js';
 import { lintWiki } from './lint.js';
 import { appendLog } from './log-manager.js';
 import { scorePage, MAX_SCORE, buildIncomingLinksMap } from './observer.js';
@@ -294,7 +294,7 @@ async function applyAction(
       const linkMatch = action.description.match(/non-existent "\[\[([^\]]+)\]\]"$/);
       const missingTitle = wikilinkTarget(linkMatch?.[1] ?? '');
       if (!missingTitle) break;
-      const slug = missingTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      const slug = slugify(missingTitle);
       if (!slug) throw new Error(`Cannot make a file name from "${missingTitle}"`);
       const targetPath = join(config.wikiDir, 'concepts', `${slug}.md`);
       if (existsSync(targetPath)) break;

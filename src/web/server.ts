@@ -113,24 +113,27 @@ export function buildGraph(config: VaultConfig): GraphData {
   };
 }
 
-/** A copy of config.yaml that is safe to send to the browser: every key and client secret is cut short */
-function maskConfigSecrets(userConfig: Record<string, unknown>): Record<string, unknown> {
-  const cut = (value: unknown): unknown => (value ? String(value).slice(0, 8) + '…' : value);
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** A copy of config.yaml that is safe to send to the browser: every key and client secret, at any depth, is cut short */
+export function maskConfigSecrets(userConfig: Record<string, unknown>): Record<string, unknown> {
+  // At most half of it, or a short key would be shown whole
+  const cut = (value: unknown): unknown => (value ? String(value).slice(0, Math.min(8, String(value).length / 2)) + '…' : value);
   const masked: Record<string, unknown> = { ...userConfig };
-  for (const key of Object.keys(masked)) {
-    if (/(api_key|client_secret)$/.test(key)) masked[key] = cut(masked[key]);
+  for (const [key, value] of Object.entries(userConfig)) {
+    if (/(api_key|client_secret)$/.test(key)) masked[key] = cut(value);
+    else if (isObject(value)) masked[key] = maskConfigSecrets(value);
   }
-  const providers = masked['providers'] as { keys?: Record<string, unknown> } | null | undefined;
+  const providers = userConfig['providers'] as { keys?: Record<string, unknown> } | null | undefined;
   if (providers?.keys) {
     const keys = Object.entries(providers.keys).map(([k, v]) => [k, k === 'ollama_url' ? v : cut(v)] as const);
-    masked['providers'] = { ...providers, keys: Object.fromEntries(keys) };
+    masked['providers'] = { ...(masked['providers'] as object), keys: Object.fromEntries(keys) };
   }
   return masked;
 }
 
 /** A client may send back the cut-short secrets it was shown: at any depth, those get their real value again */
-function restoreMasked(sent: unknown, shown: unknown, real: unknown): unknown {
-  const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+export function restoreMasked(sent: unknown, shown: unknown, real: unknown): unknown {
   if (sent === shown) return real;
   if (!isObject(sent) || !isObject(shown) || !isObject(real)) return sent;
   return Object.fromEntries(Object.entries(sent).map(([k, v]) => [k, restoreMasked(v, shown[k], real[k])]));
@@ -3925,7 +3928,7 @@ export function createServer(vaultRoot: string, port: number): void {
   // POST /api/webhook/github — receive GitHub push/issue/PR webhooks
   app.post('/api/webhook/github', async (req, res) => {
     try {
-      const { parseGitHubWebhook, webhookToMarkdown } = await import('../core/webhooks.js');
+      const { parseGitHubWebhook, webhookFileName, webhookToMarkdown } = await import('../core/webhooks.js');
       const headers: Record<string, string> = {};
       for (const [k, v] of Object.entries(req.headers)) {
         if (typeof v === 'string') headers[k] = v;
@@ -3936,14 +3939,10 @@ export function createServer(vaultRoot: string, port: number): void {
       const markdown = webhookToMarkdown(payload);
       const { mkdirSync: mkdir, writeFileSync: write } = await import('node:fs');
       const { join: joinPath } = await import('node:path');
-      const { slugify } = await import('../core/vault.js');
       const now = new Date().toISOString().split('T')[0] ?? '';
       const dateDir = joinPath(config.rawDir, now);
       mkdir(dateDir, { recursive: true });
-      // Hash of the delivery: two events never share a file, and a redelivery of one event still does
-      const deliveryId = createHash('sha256').update(payload.rawBody ?? markdown).digest('hex').slice(0, 12);
-      const filePath = joinPath(dateDir, `github-${payload.event}-${slugify(payload.title.substring(0, 40))}-${deliveryId}.md`);
-      write(filePath, markdown, 'utf-8');
+      write(joinPath(dateDir, webhookFileName(payload, markdown)), markdown, 'utf-8');
 
       res.json({ status: 'received', event: payload.event, title: payload.title });
     } catch (err) {
@@ -3954,7 +3953,7 @@ export function createServer(vaultRoot: string, port: number): void {
   // POST /api/webhook/slack — receive Slack events and slash commands
   app.post('/api/webhook/slack', async (req, res) => {
     try {
-      const { parseSlackWebhook, webhookToMarkdown } = await import('../core/webhooks.js');
+      const { parseSlackWebhook, webhookFileName, webhookToMarkdown } = await import('../core/webhooks.js');
       const headers: Record<string, string> = {};
       for (const [k, v] of Object.entries(req.headers)) {
         if (typeof v === 'string') headers[k] = v;
@@ -3971,14 +3970,10 @@ export function createServer(vaultRoot: string, port: number): void {
       const markdown = webhookToMarkdown(payload);
       const { mkdirSync: mkdir, writeFileSync: write } = await import('node:fs');
       const { join: joinPath } = await import('node:path');
-      const { slugify } = await import('../core/vault.js');
       const now = new Date().toISOString().split('T')[0] ?? '';
       const dateDir = joinPath(config.rawDir, now);
       mkdir(dateDir, { recursive: true });
-      // Hash of the delivery: two events never share a file, and a redelivery of one event still does
-      const deliveryId = createHash('sha256').update(payload.rawBody ?? markdown).digest('hex').slice(0, 12);
-      const filePath = joinPath(dateDir, `slack-${payload.event}-${slugify(payload.title.substring(0, 40))}-${deliveryId}.md`);
-      write(filePath, markdown, 'utf-8');
+      write(joinPath(dateDir, webhookFileName(payload, markdown)), markdown, 'utf-8');
 
       res.json({ status: 'received', event: payload.event, title: payload.title });
     } catch (err) {

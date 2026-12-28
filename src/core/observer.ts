@@ -15,7 +15,7 @@
  * Auto-committed as: wiki: observe: nightly quality scan
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import matter from 'gray-matter';
 import cron from 'node-cron';
@@ -1246,25 +1246,46 @@ export interface BudgetEstimate {
   capped: boolean;
 }
 
+/** One rewrite: the estimate for a page that fits in the reply, and ~$3 per 1M tokens (~4 bytes each) for text past that */
+function improvementCost(pagePath: string): number {
+  const tokens = (statSync(pagePath, { throwIfNoEntry: false })?.size ?? 0) / 4;
+  return COST_PER_IMPROVEMENT_ESTIMATE + (Math.max(0, tokens - IMPROVE_MAX_TOKENS) * 3) / 1_000_000;
+}
+
+/** The pages a run could rewrite, in the order given, and the ones its page cap and its budget let it rewrite */
+export function pagesToImprove(
+  scores: PageScore[],
+  options: ObserverOptions,
+): { eligible: PageScore[]; chosen: PageScore[]; cost: number } {
+  const eligible = scores.filter((s) => s.score < s.maxScore * 0.5 && s.issues.length > 0);
+  const maxBudget = options.maxBudget ?? 2.0;
+  const maxImprovements = options.maxImprovements ?? 3;
+  const chosen: PageScore[] = [];
+  let cost = 0;
+  for (const page of eligible) {
+    const costWithPage = cost + improvementCost(page.page);
+    // 1e-9: a sum of 0.15s can end a hair above the budget it should match
+    if (chosen.length + 1 <= maxImprovements && costWithPage - 1e-9 <= maxBudget) {
+      chosen.push(page);
+      cost = costWithPage;
+    }
+  }
+  return { eligible, chosen, cost };
+}
+
 function estimateBudget(
   scores: PageScore[],
   options: ObserverOptions,
 ): BudgetEstimate {
-  const maxBudget = options.maxBudget ?? 2.0;
-  const maxImprovements = options.maxImprovements ?? 3;
-  const costPerPage = COST_PER_IMPROVEMENT_ESTIMATE;
-
-  const eligible = scores.filter(s => s.score < s.maxScore * 0.5 && s.issues.length > 0);
-  const budgetAllowedPages = Math.floor(maxBudget / costPerPage);
-  const effectiveMax = Math.min(maxImprovements, budgetAllowedPages, eligible.length);
-  const estimatedCost = effectiveMax * costPerPage;
+  const weakestFirst = [...scores].sort((a, b) => a.score - b.score);
+  const { eligible, chosen, cost } = pagesToImprove(weakestFirst, options);
 
   return {
-    estimatedCostUsd: Math.round(estimatedCost * 100) / 100,
+    estimatedCostUsd: Math.round(cost * 100) / 100,
     pagesEligible: eligible.length,
-    pagesAfterCap: effectiveMax,
-    budgetRemaining: Math.round((maxBudget - estimatedCost) * 100) / 100,
-    capped: eligible.length > effectiveMax,
+    pagesAfterCap: chosen.length,
+    budgetRemaining: Math.round(((options.maxBudget ?? 2.0) - cost) * 100) / 100,
+    capped: eligible.length > chosen.length,
   };
 }
 
@@ -1324,12 +1345,6 @@ async function improveWeakPages(
   incomingLinks: Map<string, number>,
 ): Promise<ImprovementResult[]> {
   const results: ImprovementResult[] = [];
-  const maxToImprove = options.maxImprovements ?? 3;
-  const maxBudget = options.maxBudget ?? 2.0;
-  const budgetAllowedPages = Math.floor(maxBudget / COST_PER_IMPROVEMENT_ESTIMATE);
-  const effectiveMax = Math.min(maxToImprove, budgetAllowedPages);
-
-  if (effectiveMax <= 0) return results;
 
   // Use experiment log to inform page selection
   const experimentLog = loadExperimentLog(config.root);
@@ -1341,13 +1356,12 @@ async function improveWeakPages(
   const recentErrorPages = new Set(recentFailures.filter(isError).map(e => e.target));
   const recentFailedPages = new Set(recentFailures.filter(e => !isError(e)).map(e => e.target));
 
-  const weakPages = scores
-    .filter((s) => s.score < s.maxScore * 0.5 && s.issues.length > 0)
+  const candidates = scores
     // Skip pages whose recent rewrite was unusable
     .filter((s) => !recentFailedPages.has(s.page))
     .sort((a, b) =>
-      Number(recentErrorPages.has(a.page)) - Number(recentErrorPages.has(b.page)) || a.score - b.score)
-    .slice(0, effectiveMax);
+      Number(recentErrorPages.has(a.page)) - Number(recentErrorPages.has(b.page)) || a.score - b.score);
+  const weakPages = pagesToImprove(candidates, options).chosen;
 
   if (weakPages.length === 0) return results;
 
@@ -1812,11 +1826,10 @@ export function listObserverReports(vaultRoot: string): string[] {
 }
 
 export function readObserverReport(vaultRoot: string, date: string): ObserverReport | null {
-  const dir = getObserverReportsDir(vaultRoot);
-  const reportPath = join(dir, `${date}.json`);
-  if (!existsSync(reportPath)) return null;
+  // The date comes from a request: only a listed name, never a path such as "../tokens"
+  if (!listObserverReports(vaultRoot).includes(`${date}.json`)) return null;
   try {
-    return JSON.parse(readFileSync(reportPath, 'utf-8')) as ObserverReport;
+    return JSON.parse(readFileSync(join(getObserverReportsDir(vaultRoot), `${date}.json`), 'utf-8')) as ObserverReport;
   } catch {
     return null;
   }
