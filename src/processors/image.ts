@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { basename, extname } from 'node:path';
 import Anthropic from '@anthropic-ai/sdk';
+import { THINKING_ROOM, checkAnswered } from '../providers/claude.js';
 
 export interface ImageResult {
   title: string;
@@ -56,8 +57,8 @@ async function describeWithVision(apiKey: string, base64: string, mediaType: str
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const response = await client.messages.create({
-        model: 'claude-sonnet-4-20250514',
-        max_tokens: 2048,
+        model: 'claude-sonnet-5-6',
+        max_tokens: 2048 + THINKING_ROOM,
         messages: [
           {
             role: 'user',
@@ -84,6 +85,8 @@ Be thorough but concise. This description will represent the image in a markdown
           },
         ],
       });
+
+      checkAnswered(response.stop_reason);
 
       return response.content
         .filter((block): block is Anthropic.TextBlock => block.type === 'text')

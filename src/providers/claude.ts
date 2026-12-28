@@ -1,6 +1,16 @@
 import Anthropic from '@anthropic-ai/sdk';
 import type { LLMProvider, LLMMessage, LLMResponse, LLMOptions } from './types.js';
 
+/** Thinking is paid from max_tokens, so it gets room of its own on top of the room for the text */
+export const THINKING_ROOM = 8000;
+
+/** A declined request comes back as a success, perhaps with half an answer: only the stop reason tells */
+export function checkAnswered(stopReason: string | null): void {
+  if (stopReason === 'refusal' || stopReason === 'schema_enforcement_failed') {
+    throw new Error(`Claude stopped without an answer (stop reason: ${stopReason}).`);
+  }
+}
+
 export class ClaudeProvider implements LLMProvider {
   name = 'claude';
   private client: Anthropic;
@@ -12,7 +22,7 @@ export class ClaudeProvider implements LLMProvider {
     this.client = new Anthropic({
       apiKey: this.resolvedApiKey,
     });
-    this.defaultModel = model ?? 'claude-sonnet-4-20250514';
+    this.defaultModel = model ?? 'claude-sonnet-5-6';
   }
 
   async chat(messages: LLMMessage[], options?: LLMOptions): Promise<LLMResponse> {
@@ -35,13 +45,15 @@ export class ClaudeProvider implements LLMProvider {
     try {
       const response = await this.client.messages.create({
         model: options?.model ?? this.defaultModel,
-        max_tokens: options?.maxTokens ?? 4096,
+        max_tokens: (options?.maxTokens ?? 4096) + THINKING_ROOM,
         ...(systemPrompt ? { system: systemPrompt } : {}),
         messages: nonSystemMessages.map((m) => ({
           role: m.role as 'user' | 'assistant',
           content: m.content,
         })),
       });
+
+      checkAnswered(response.stop_reason);
 
       const content = response.content
         .filter((block): block is Anthropic.TextBlock => block.type === 'text')
@@ -55,6 +67,7 @@ export class ClaudeProvider implements LLMProvider {
           input: response.usage.input_tokens,
           output: response.usage.output_tokens,
         },
+        cutOff: response.stop_reason === 'max_tokens',
       };
     } catch (error: unknown) {
       if (error instanceof Error) {

@@ -708,7 +708,7 @@ export function createServer(vaultRoot: string, port: number): void {
       const imageExts = ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.svg'];
       if (imageExts.includes(ext)) {
         if (ext === '.svg') res.setHeader('Content-Security-Policy', 'sandbox');
-        res.sendFile(resolved);
+        res.sendFile(relative(config.rawDir, resolved), { root: config.rawDir }); // a hidden folder above the vault is fine
         return;
       }
       const textExts = ['.md', '.txt', '.csv', '.json', '.yaml', '.yml', '.xml', '.html', '.htm', '.ts', '.js', '.py', '.go', '.rs'];
@@ -848,8 +848,8 @@ export function createServer(vaultRoot: string, port: number): void {
         const { default: Anthropic } = await import('@anthropic-ai/sdk');
         const client = new Anthropic({ apiKey });
         await client.messages.create({
-          model: 'claude-3-haiku-20240307',
-          max_tokens: 10,
+          model: 'claude-haiku-5-5',
+          max_tokens: 10, // only the status counts: the reply may stop while the model still thinks
           messages: [{ role: 'user', content: 'ping' }],
         });
         res.json({ status: 'ok', provider: 'claude' });
@@ -1360,10 +1360,11 @@ export function createServer(vaultRoot: string, port: number): void {
         const apiKey = userConfig.query_api_key ?? userConfig.api_key ?? process.env['ANTHROPIC_API_KEY'];
         if (!apiKey) throw new Error('Anthropic API key not found. Add it in Settings → AI Models.');
         const { default: Anthropic } = await import('@anthropic-ai/sdk');
+        const { THINKING_ROOM, checkAnswered } = await import('../providers/claude.js');
         const client = new Anthropic({ apiKey });
         const stream = await client.messages.stream({
-          model: modelName ?? 'claude-sonnet-4-20250514',
-          max_tokens: 4096,
+          model: modelName ?? 'claude-sonnet-5-6',
+          max_tokens: 4096 + THINKING_ROOM,
           system: systemPrompt,
           messages: [{ role: 'user', content: prompt }],
         });
@@ -1372,6 +1373,7 @@ export function createServer(vaultRoot: string, port: number): void {
             send({ type: 'token', token: event.delta.text });
           }
         }
+        checkAnswered((await stream.finalMessage()).stop_reason);
       }
 
       send({ type: 'done', sources: sourcesConsulted });
@@ -1770,7 +1772,8 @@ export function createServer(vaultRoot: string, port: number): void {
       res.setHeader('Content-Type', mime);
       // An SVG opened on its own may hold a script: without this it would run with the app's own rights
       if (ext === '.svg') res.setHeader('Content-Security-Policy', 'sandbox');
-      res.sendFile(resolved);
+      // With no root, Express refuses a file when any folder above it is hidden, such as a vault in ~/.notes
+      res.sendFile(relative(config.rawDir, resolved), { root: config.rawDir });
     } catch (err) {
       res.status(500).json({ error: 'Failed to serve file' });
     }
@@ -4659,7 +4662,8 @@ export function createServer(vaultRoot: string, port: number): void {
   app.get('/{*path}', (_req, res) => {
     const indexPath = join(publicDir, 'index.html');
     if (existsSync(indexPath)) {
-      res.sendFile(indexPath);
+      // By root, because nvm installs packages under ~/.nvm and Express refuses a path with a hidden folder in it
+      res.sendFile('index.html', { root: publicDir });
     } else {
       res.status(404).send('Web UI not found. Rebuild with pnpm build.');
     }

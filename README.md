@@ -249,7 +249,7 @@ After `wikimem init`, the vault holds `config.yaml`:
 
 ```yaml
 provider: claude                    # claude | openai | ollama
-model: claude-sonnet-4-20250514
+model: claude-sonnet-5-6
 
 sources:
   - name: "HN Front Page"
@@ -276,7 +276,7 @@ improvement:
 
 | Provider | Flag | Default model |
 | --- | --- | --- |
-| Claude | `-p claude` | `claude-sonnet-4-20250514` |
+| Claude | `-p claude` | `claude-sonnet-5-6` |
 | OpenAI | `-p openai` | `gpt-4o` |
 | Ollama | `-p ollama` | `llama3.2` |
 
