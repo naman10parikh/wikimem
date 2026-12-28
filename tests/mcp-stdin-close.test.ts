@@ -43,4 +43,22 @@ describe('stdio MCP server when stdin closes', () => {
     await vi.waitFor(() => expect(events).toContain('exit'), { timeout: 3000 });
     expect(events).toEqual(['reply', 'exit']);
   });
+
+  it('refuses a line that holds only null, and goes on', async () => {
+    const stdin = new PassThrough();
+    Object.defineProperty(process, 'stdin', { value: stdin, configurable: true });
+    let printed = '';
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      printed += String(chunk);
+      return true;
+    });
+    vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+
+    await startMcpServer(process.cwd());
+    stdin.end('null\n12\n[]\n{"jsonrpc":"2.0","id":8,"method":"tools/list"}\n');
+
+    await vi.waitFor(() => expect(printed).toContain('"id":8'), { timeout: 3000 });
+    expect(printed.match(/"code":-32600/g)).toHaveLength(3);
+  });
 });

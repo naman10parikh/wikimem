@@ -778,6 +778,11 @@ export async function startMcpServer(vault: string): Promise<void> {
       });
       return;
     }
+    // null, a number or a list is JSON but not a request, and reading null stopped the server
+    if (typeof req !== 'object' || req === null || Array.isArray(req)) {
+      send({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid request' } });
+      return;
+    }
 
     const job: Promise<void> = handleRequest(req)
       .then((response) => {
