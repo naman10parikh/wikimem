@@ -10426,6 +10426,7 @@
                         color: var(--text-muted);
                       "
                     >
+                      <option value="">Vault's model</option>
                       <option value="claude-sonnet-5-6">
                         Claude Sonnet 5.6
                       </option>
@@ -13479,6 +13480,11 @@
         return s.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
       }
 
+      /** The API address of a page. The path says which one is meant: two pages can share a title or a file name */
+      function pageUrl(title, path, action = "") {
+        return "/api/pages/" + encodeURIComponent(title) + action + (path ? "?path=" + encodeURIComponent(path) : "");
+      }
+
       // ── Open page ──
       async function openPage(title, fromTab) {
         try {
@@ -13809,9 +13815,7 @@
         const el = document.getElementById("page-fact-timeline");
         if (!el) return;
         try {
-          const data = await api(
-            "/api/pages/" + encodeURIComponent(title) + "/versions"
-          );
+          const data = await api(pageUrl(title, state.editPagePath, "/versions"));
           const versions = data.versions || [];
           const current = data.current;
           if (!versions.length) {
@@ -14324,9 +14328,7 @@
         let rawMd = "";
         let pageSlug = title;
         try {
-          const r = await fetch(
-            "/api/pages/" + encodeURIComponent(title) + "/raw",
-          );
+          const r = await fetch(pageUrl(title, state.editPagePath, "/raw"));
           if (!r.ok) throw new Error("HTTP " + r.status);
           const data = await r.json();
           rawMd = data.raw || "";
@@ -14495,7 +14497,7 @@
 
         try {
           const slug = state.editPageSlug || title;
-          const res = await fetch("/api/pages/" + encodeURIComponent(slug), {
+          const res = await fetch(pageUrl(slug, state.editPagePath), {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ content }),
@@ -14607,7 +14609,7 @@
               icon: "✏",
               action: () => renameFile(title, path, type),
             },
-            { label: "Move To…", icon: "➜", action: () => moveWikiPage(title) },
+            { label: "Move To…", icon: "➜", action: () => moveWikiPage(title, path) },
             {
               label: "Duplicate",
               icon: "⧉",
@@ -14728,14 +14730,11 @@
               return;
             }
           } else {
-            const res = await fetch(
-              "/api/pages/" + encodeURIComponent(title) + "/rename",
-              {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ newTitle: newName }),
-              },
-            );
+            const res = await fetch(pageUrl(title, path, "/rename"), {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ newTitle: newName }),
+            });
             const data = await res.json();
             if (data.error) {
               showToast("Rename failed: " + data.error);
@@ -14764,9 +14763,7 @@
               return;
             }
           } else {
-            const res = await fetch("/api/pages/" + encodeURIComponent(title), {
-              method: "DELETE",
-            });
+            const res = await fetch(pageUrl(title, path), { method: "DELETE" });
             const data = await res.json();
             if (data.error) {
               showToast("Delete failed: " + data.error);
@@ -14784,9 +14781,7 @@
       async function duplicateFile(title, path, type) {
         const newTitle = title + " (copy)";
         try {
-          const data = await fetch(
-            "/api/pages/" + encodeURIComponent(title) + "/raw",
-          ).then((r) => r.json());
+          const data = await fetch(pageUrl(title, path, "/raw")).then((r) => r.json());
           const res = await fetch("/api/pages", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -14812,19 +14807,16 @@
         a.remove();
       }
 
-      async function moveWikiPage(title) {
+      async function moveWikiPage(title, path) {
         const categories = ["sources", "entities", "concepts", "syntheses"];
         const choice = await showInputModal("Move to Category", "sources, entities, concepts, syntheses…", "", "Move");
         if (!choice || !choice.trim()) return;
         try {
-          const res = await fetch(
-            "/api/pages/" + encodeURIComponent(title) + "/move",
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ targetCategory: choice.trim() }),
-            },
-          );
+          const res = await fetch(pageUrl(title, path, "/move"), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ targetCategory: choice.trim() }),
+          });
           const data = await res.json();
           if (data.error) {
             showToast("Move failed: " + data.error);
@@ -14914,14 +14906,11 @@
             }
             showToast("✓ Moved " + (data.path.split("/").pop() || "file"));
           } else if (data.type === "wiki") {
-            const res = await fetch(
-              "/api/pages/" + encodeURIComponent(data.title) + "/move",
-              {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ targetCategory: targetFolderPath }),
-              },
-            );
+            const res = await fetch(pageUrl(data.title, data.path, "/move"), {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ targetCategory: targetFolderPath }),
+            });
             const result = await res.json();
             if (result.error) {
               showToast("Move failed: " + result.error);
@@ -14937,10 +14926,8 @@
       }
 
       async function fetchPageRaw(title) {
-        const data = await fetch(
-          "/api/pages/" + encodeURIComponent(title) + "/raw",
-        ).then((r) => r.json());
-        return { raw: data.raw || "", slug: data.slug || title };
+        const data = await fetch(pageUrl(title, state.editPagePath, "/raw")).then((r) => r.json());
+        return { raw: data.raw || "", path: data.path }; // another page may be open by the time it is saved
       }
 
       function parseFrontmatterBounds(raw) {
@@ -14984,8 +14971,8 @@
         return yaml + "\n" + line;
       }
 
-      async function saveRawAndRefresh(title, raw, slug) {
-        await fetch("/api/pages/" + encodeURIComponent(slug), {
+      async function saveRawAndRefresh(title, raw, path) {
+        await fetch(pageUrl(title, path), {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ content: raw }),
@@ -14995,7 +14982,7 @@
 
       async function updatePageFrontmatter(title, field, value) {
         try {
-          const { raw, slug } = await fetchPageRaw(title);
+          const { raw, path } = await fetchPageRaw(title);
           const bounds = parseFrontmatterBounds(raw);
           if (!bounds) {
             showToast("No frontmatter found");
@@ -15027,7 +15014,7 @@
             newYaml = updateYamlField(newYaml, field, formatted);
           }
           const newRaw = "---\n" + newYaml + "\n---" + bounds.body;
-          await saveRawAndRefresh(title, newRaw, slug);
+          await saveRawAndRefresh(title, newRaw, path);
           flashConfirmMeta();
           showToast("✓ Updated " + field);
         } catch (e) {
@@ -15043,7 +15030,7 @@
           return;
         }
         try {
-          const { raw, slug } = await fetchPageRaw(originalTitle);
+          const { raw, path } = await fetchPageRaw(originalTitle);
           const bounds = parseFrontmatterBounds(raw);
           if (!bounds) return;
           const newYaml = updateYamlField(
@@ -15060,7 +15047,7 @@
           );
           body = body.replace(headingRe, `$1${newTitle}`);
           const newRaw = "---\n" + newYaml + "\n---" + body;
-          await fetch("/api/pages/" + encodeURIComponent(slug), {
+          await fetch(pageUrl(originalTitle, path), {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ content: newRaw }),
@@ -15118,14 +15105,11 @@
 
       async function setPageValidation(title, status) {
         try {
-          const res = await fetch(
-            "/api/pages/" + encodeURIComponent(title) + "/validate",
-            {
-              method: "PATCH",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ validation_status: status }),
-            },
-          );
+          const res = await fetch(pageUrl(title, state.editPagePath, "/validate"), {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ validation_status: status }),
+          });
           const data = await res.json();
           if (data.error) {
             showToast("Validation failed: " + data.error);
@@ -15143,7 +15127,7 @@
 
       async function removePageTag(title, tag) {
         try {
-          const { raw, slug } = await fetchPageRaw(title);
+          const { raw, path } = await fetchPageRaw(title);
           const bounds = parseFrontmatterBounds(raw);
           if (!bounds) return;
           let tags = getYamlTags(bounds.yaml);
@@ -15152,7 +15136,7 @@
             ? setYamlTags(bounds.yaml, tags)
             : removeYamlField(bounds.yaml, "tags");
           const newRaw = "---\n" + newYaml + "\n---" + bounds.body;
-          await saveRawAndRefresh(title, newRaw, slug);
+          await saveRawAndRefresh(title, newRaw, path);
           showToast("✓ Tag removed");
         } catch (e) {
           showToast("Failed to remove tag");
@@ -15162,7 +15146,7 @@
       async function addPageTag(title, tag) {
         if (!tag || !tag.trim()) return;
         try {
-          const { raw, slug } = await fetchPageRaw(title);
+          const { raw, path } = await fetchPageRaw(title);
           const bounds = parseFrontmatterBounds(raw);
           if (!bounds) return;
           let tags = getYamlTags(bounds.yaml);
@@ -15173,7 +15157,7 @@
           tags.push(tag.trim());
           const newYaml = setYamlTags(bounds.yaml, tags);
           const newRaw = "---\n" + newYaml + "\n---" + bounds.body;
-          await saveRawAndRefresh(title, newRaw, slug);
+          await saveRawAndRefresh(title, newRaw, path);
           showToast("✓ Tag added");
         } catch (e) {
           showToast("Failed to add tag");
@@ -15246,7 +15230,7 @@
 
       async function updatePageProperty(title, key, value) {
         try {
-          const { raw, slug } = await fetchPageRaw(title);
+          const { raw, path } = await fetchPageRaw(title);
           const bounds = parseFrontmatterBounds(raw);
           if (!bounds) return;
           const formatted = /^\d{4}-\d{2}-\d{2}/.test(value)
@@ -15256,7 +15240,7 @@
               : `"${value}"`;
           const newYaml = updateYamlField(bounds.yaml, key, formatted);
           const newRaw = "---\n" + newYaml + "\n---" + bounds.body;
-          await saveRawAndRefresh(title, newRaw, slug);
+          await saveRawAndRefresh(title, newRaw, path);
           showToast("✓ Updated " + key);
         } catch (e) {
           showToast("Failed to update property");
@@ -15313,7 +15297,7 @@
           return;
         }
         try {
-          const { raw, slug } = await fetchPageRaw(title);
+          const { raw, path } = await fetchPageRaw(title);
           const bounds = parseFrontmatterBounds(raw);
           if (!bounds) return;
           let formatted;
@@ -15327,7 +15311,7 @@
           else formatted = `"${val}"`;
           const newYaml = updateYamlField(bounds.yaml, name, formatted);
           const newRaw = "---\n" + newYaml + "\n---" + bounds.body;
-          await saveRawAndRefresh(title, newRaw, slug);
+          await saveRawAndRefresh(title, newRaw, path);
           showToast("✓ Added " + name);
         } catch (e) {
           showToast("Failed to add property");
@@ -15382,7 +15366,7 @@
       // ── Source CRUD ──
       async function removePageSource(title, source) {
         try {
-          const { raw, slug } = await fetchPageRaw(title);
+          const { raw, path } = await fetchPageRaw(title);
           const bounds = parseFrontmatterBounds(raw);
           if (!bounds) return;
           let sources = getYamlSources(bounds.yaml);
@@ -15391,7 +15375,7 @@
             ? setYamlSources(bounds.yaml, sources)
             : removeYamlField(bounds.yaml, "sources");
           const newRaw = "---\n" + newYaml + "\n---" + bounds.body;
-          await saveRawAndRefresh(title, newRaw, slug);
+          await saveRawAndRefresh(title, newRaw, path);
           flashConfirmMeta();
           showToast("✓ Source removed");
         } catch (e) {
@@ -15402,7 +15386,7 @@
       async function addPageSource(title, source) {
         if (!source || !source.trim()) return;
         try {
-          const { raw, slug } = await fetchPageRaw(title);
+          const { raw, path } = await fetchPageRaw(title);
           const bounds = parseFrontmatterBounds(raw);
           if (!bounds) return;
           let sources = getYamlSources(bounds.yaml);
@@ -15413,7 +15397,7 @@
           sources.push(source.trim());
           const newYaml = setYamlSources(bounds.yaml, sources);
           const newRaw = "---\n" + newYaml + "\n---" + bounds.body;
-          await saveRawAndRefresh(title, newRaw, slug);
+          await saveRawAndRefresh(title, newRaw, path);
           flashConfirmMeta();
           showToast("✓ Source added");
         } catch (e) {
@@ -15453,7 +15437,7 @@
       // ── Related CRUD ──
       async function removePageRelated(title, related) {
         try {
-          const { raw, slug } = await fetchPageRaw(title);
+          const { raw, path } = await fetchPageRaw(title);
           const bounds = parseFrontmatterBounds(raw);
           if (!bounds) return;
           let rels = getYamlRelated(bounds.yaml);
@@ -15462,7 +15446,7 @@
             ? setYamlRelated(bounds.yaml, rels)
             : removeYamlField(bounds.yaml, "related");
           const newRaw = "---\n" + newYaml + "\n---" + bounds.body;
-          await saveRawAndRefresh(title, newRaw, slug);
+          await saveRawAndRefresh(title, newRaw, path);
           flashConfirmMeta();
           showToast("✓ Related removed");
         } catch (e) {
@@ -15473,7 +15457,7 @@
       async function addPageRelated(title, related) {
         if (!related || !related.trim()) return;
         try {
-          const { raw, slug } = await fetchPageRaw(title);
+          const { raw, path } = await fetchPageRaw(title);
           const bounds = parseFrontmatterBounds(raw);
           if (!bounds) return;
           let rels = getYamlRelated(bounds.yaml);
@@ -15487,7 +15471,7 @@
           rels.push(wrapped);
           const newYaml = setYamlRelated(bounds.yaml, rels);
           const newRaw = "---\n" + newYaml + "\n---" + bounds.body;
-          await saveRawAndRefresh(title, newRaw, slug);
+          await saveRawAndRefresh(title, newRaw, path);
           flashConfirmMeta();
           showToast("✓ Related added");
         } catch (e) {
@@ -15585,12 +15569,12 @@
       // ── Type change ──
       async function changePageType(title, newType) {
         try {
-          const { raw, slug } = await fetchPageRaw(title);
+          const { raw, path } = await fetchPageRaw(title);
           const bounds = parseFrontmatterBounds(raw);
           if (!bounds) return;
           const newYaml = updateYamlField(bounds.yaml, "type", newType);
           const newRaw = "---\n" + newYaml + "\n---" + bounds.body;
-          await saveRawAndRefresh(title, newRaw, slug);
+          await saveRawAndRefresh(title, newRaw, path);
           flashConfirmMeta();
           showToast("✓ Type changed to " + newType);
         } catch (e) {
@@ -16852,9 +16836,10 @@
         } else if (section === "provider") {
           const cd = state.configData;
           const mkModelBlock = (id, label, desc, companyKey, modelKey, keyKey) => {
-            const company = cd[companyKey] || "anthropic";
             const model = cd[modelKey] || "";
-            const apiKey = "";
+            // The company itself is not saved: the saved model tells which one it is
+            const company = cd[companyKey] || (/^(gpt-(?!oss)|chatgpt-|ft:|o\d)/.test(model) ? "openai"
+              : /^gemini-/.test(model) ? "google" : !model || /^claude/.test(model) ? "anthropic" : "ollama");
             const isCC = company === "claude-code";
             const modelsByCompany = {
               anthropic: ["claude-sonnet-5-6","claude-haiku-5-5","claude-haiku-4-5-20251001"],
@@ -16886,7 +16871,7 @@
                 <label class="settings-label">API Key</label>
                 <div class="settings-row">
                   <div class="settings-group" style="margin-bottom:0;flex:1">
-                    <input class="settings-input" id="${id}-apikey" type="password" value="" placeholder="${company==="anthropic"?"sk-ant-...":company==="openai"?"sk-...":company==="google"?"AIza...":"(not required for Ollama)"}" />
+                    <input class="settings-input" id="${id}-apikey" type="password" value="" data-company="${esc(company)}" placeholder="${cd[keyKey]?"Saved: "+esc(cd[keyKey]):company==="anthropic"?"sk-ant-...":company==="openai"?"sk-...":company==="google"?"AIza...":"(not required for Ollama)"}" />
                   </div>
                   <button class="settings-btn" onclick="testProviderKey('${id}',this.dataset.company)" data-company="${esc(company)}">Test</button>
                 </div>
@@ -18597,17 +18582,20 @@
         for (const area of ["ingest", "query", "observer"]) {
           const compEl = document.getElementById(area + "-company");
           const modEl = document.querySelector("#settings-content #" + area + "-model"); // the Ask box is a #query-model too
-          const keyEl = document.getElementById(area + "-key");
+          const keyEl = document.getElementById(area + "-apikey");
+          const key = keyEl ? keyEl.value.trim() : "";
           if (compEl) body[area + "_company"] = compEl.value;
           if (modEl && modEl.closest("div").style.display !== "none") body[area + "_model"] = modEl.value;
-          if (keyEl && keyEl.closest("div").style.display !== "none") body[area + "_api_key"] = keyEl.value;
+          // An empty box leaves the saved key alone, unless the company changed: that key is not for the new one
+          if (key || (keyEl && keyEl.dataset.newCompany)) body[area + "_api_key"] = key || null;
         }
         try {
-          await fetch("/api/config", {
+          const res = await fetch("/api/config", {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(body),
           });
+          if (!res.ok) throw new Error("HTTP " + res.status);
           s.className = "settings-status ok";
           s.textContent = "✓ Saved";
           setTimeout(() => (s.textContent = ""), 2000);
@@ -18618,8 +18606,8 @@
       }
 
       async function testProviderKey(area, company) {
-        const keyEl = document.getElementById(area + "-key");
-        const key = keyEl ? keyEl.value : "";
+        const keyEl = document.getElementById(area + "-apikey");
+        const key = keyEl ? keyEl.value.trim() : "";
         const s = document.getElementById("provider-status");
         if (!key && company !== "claude-code") {
           s.className = "settings-status err";
@@ -18665,6 +18653,12 @@
         if (modRow) modRow.style.display = isCC ? "none" : "block";
         if (keyRow) keyRow.style.display = isCC ? "none" : "block";
         if (ccNote) ccNote.style.display = isCC ? "block" : "none";
+        const keyEl = document.getElementById(area + "-apikey");
+        if (keyEl) {
+          keyEl.dataset.newCompany = isCC || company === keyEl.dataset.company ? "" : company;
+          keyEl.placeholder = { anthropic: "sk-ant-...", openai: "sk-...", google: "AIza..." }[company] || "(not required for Ollama)";
+          keyRow.querySelector("button").dataset.company = company; // Test asks the company that is shown
+        }
         const modEl = document.querySelector("#settings-content #" + area + "-model");
         if (modEl) {
           const models = modelsByCompany[company] || [];
@@ -19573,7 +19567,7 @@
         btn.innerHTML = '<span class="spinner"></span>';
         result.classList.add("visible");
 
-        const model = modelSelect?.value || "claude-sonnet-5-6";
+        const model = modelSelect?.value; // empty: the vault's own
 
         // Build thread: show prior turns + new question
         const threadEl = result.querySelector(".query-thread") || document.createElement("div");
@@ -19702,7 +19696,7 @@
 
                 let errHtml = `<div class="query-error-box"><div>${esc(evt.message)}</div><div class="err-action">`;
                 if (evt.isAuthError) {
-                  errHtml += `Add your API key in <span class="err-retry" onclick="openViewTab('settings');renderSettingsSection('models')">Settings → AI Models</span>`;
+                  errHtml += `Add your API key in <span class="err-retry" onclick="openViewTab('settings');renderSettingsSection('provider')">Settings → Models</span>`;
                 } else if (evt.isRateLimit) {
                   errHtml += `Rate limited. <span class="err-retry" onclick="submitQuery(this.dataset.question)" data-question="${esc(q)}">Retry</span> or try a different model.`;
                 } else {
@@ -19770,7 +19764,7 @@
         } catch (err) {
           if (err && err.name === "AbortError") return; // cancelled
           removeCursor();
-          streamBody.innerHTML = `<div class="query-error-box"><div>${esc(err.message || "Query failed")}</div><div class="err-action">Check your API key in <span class="err-retry" onclick="openViewTab('settings');renderSettingsSection('models')">Settings → AI Models</span></div></div>`;
+          streamBody.innerHTML = `<div class="query-error-box"><div>${esc(err.message || "Query failed")}</div><div class="err-action">Check your API key in <span class="err-retry" onclick="openViewTab('settings');renderSettingsSection('provider')">Settings → Models</span></div></div>`;
         }
 
         btn.disabled = false;

@@ -224,6 +224,11 @@ class PipelineEventBus extends EventEmitter {
     this.saveToDisk();
   }
 
+  /** After "delete all data": the names of earlier runs must not come back with the next save */
+  forgetRuns(): void {
+    this.runs = [];
+  }
+
   getRecentRuns(): PipelineRun[] {
     return [...this.runs].reverse();
   }

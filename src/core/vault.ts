@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
-import { join, relative, basename, extname } from 'node:path';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { join, relative, resolve, basename, dirname, extname } from 'node:path';
 import matter from 'gray-matter';
 
 export interface WikiPage {
@@ -88,6 +88,26 @@ export function readWikiPage(filePath: string): WikiPage {
   };
 }
 
+/**
+ * A page to show or to list. When its front matter is broken (a colon in the title is enough), readWikiPage throws the
+ * first time it reads that text. Here the page then goes by its file name, with its whole text.
+ */
+export function readPageToShow(filePath: string): WikiPage {
+  try {
+    return readWikiPage(filePath);
+  } catch {
+    const content = readFileSync(filePath, 'utf-8');
+    return {
+      path: filePath,
+      title: basename(filePath, extname(filePath)),
+      content,
+      frontmatter: {},
+      wikilinks: extractWikilinks(content),
+      wordCount: content.split(/\s+/).filter(Boolean).length,
+    };
+  }
+}
+
 export function writeWikiPage(
   filePath: string,
   content: string,
@@ -102,7 +122,7 @@ export function writeWikiPage(
   writeFileSync(filePath, output, 'utf-8');
 }
 
-/** Version entry stored in .wikimem/versions/<slug>.versions.json */
+/** Version entry stored in .wikimem/versions/wiki/<path of the page>.versions.json */
 export interface PageVersion {
   version: number;
   timestamp: string;
@@ -110,6 +130,13 @@ export interface PageVersion {
   frontmatter: Record<string, unknown>;
   source?: string;
   actor?: string;
+}
+
+/** Where a page's earlier versions are kept. Its whole path under wiki/ counts: two folders can each have an apple.md */
+function versionsFileOf(vaultRoot: string, page: string): string {
+  const wikiDir = resolve(vaultRoot, 'wiki');
+  const path = relative(wikiDir, resolve(wikiDir, page)).replace(/\.md$/, '');
+  return join(vaultRoot, '.wikimem', 'versions', 'wiki', `${path}.versions.json`);
 }
 
 /**
@@ -126,17 +153,10 @@ export function writeWikiPageVersioned(
   options?: { source?: string; actor?: string; sessionId?: string },
 ): void {
   const now = new Date().toISOString();
-  const slug = basename(filePath, extname(filePath));
-  const versionsDir = join(vaultRoot, '.wikimem', 'versions');
-  const versionsFile = join(versionsDir, `${slug}.versions.json`);
+  const versionsFile = versionsFileOf(vaultRoot, filePath);
 
-  // Load existing versions
-  let versions: PageVersion[] = [];
-  if (existsSync(versionsFile)) {
-    try {
-      versions = JSON.parse(readFileSync(versionsFile, 'utf-8')) as PageVersion[];
-    } catch { /* corrupted file — start fresh */ }
-  }
+  // Load existing versions. A new page has none: a file under its name alone holds those of another page
+  const versions = existsSync(filePath) || existsSync(versionsFile) ? readPageVersions(vaultRoot, filePath) : [];
 
   // If the page already exists, archive the current content as a version
   if (existsSync(filePath)) {
@@ -174,21 +194,33 @@ export function writeWikiPageVersioned(
   writeWikiPage(filePath, content, frontmatter);
 
   // Persist version history
-  if (!existsSync(versionsDir)) {
-    mkdirSync(versionsDir, { recursive: true });
-  }
+  mkdirSync(dirname(versionsFile), { recursive: true });
   writeFileSync(versionsFile, JSON.stringify(versions, null, 2), 'utf-8');
 }
 
-/** Read version history for a page */
-export function readPageVersions(vaultRoot: string, slug: string): PageVersion[] {
-  const versionsFile = join(vaultRoot, '.wikimem', 'versions', `${slug}.versions.json`);
-  if (!existsSync(versionsFile)) return [];
+/**
+ * Read version history for a page: its full path, or its path under wiki/ with or without .md. Versions were once kept
+ * under the file name alone. Such a file is only read, and only for a page without a file of its own.
+ */
+export function readPageVersions(vaultRoot: string, page: string): PageVersion[] {
+  const underItsName = join(vaultRoot, '.wikimem', 'versions', `${basename(page, '.md')}.versions.json`);
+  const versionsFile = [versionsFileOf(vaultRoot, page), underItsName].find((path) => existsSync(path));
+  if (!versionsFile) return [];
   try {
     return JSON.parse(readFileSync(versionsFile, 'utf-8')) as PageVersion[];
   } catch {
     return [];
   }
+}
+
+/** A page that moves or gets a new file name takes its version history along */
+export function movePageVersions(vaultRoot: string, from: string, to: string): void {
+  const [source, target] = [versionsFileOf(vaultRoot, from), versionsFileOf(vaultRoot, to)];
+  if (source === target) return;
+  const versions = readPageVersions(vaultRoot, from);
+  mkdirSync(dirname(target), { recursive: true });
+  writeFileSync(target, JSON.stringify(versions, null, 2), 'utf-8');
+  rmSync(source, { force: true });
 }
 
 export function listWikiPages(wikiDir: string): string[] {

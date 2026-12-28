@@ -341,7 +341,7 @@ async function ingestFile(
 ): Promise<{ pagesCreated: number }> {
   const { ingestSource } = await import('./ingest.js');
   const { createProviderFromUserConfig } = await import('../providers/index.js');
-  const provider = createProviderFromUserConfig(userConfig);
+  const provider = createProviderFromUserConfig(userConfig, { area: 'ingest' });
   const result = await ingestSource(filePath, config, provider, {
     verbose: false,
     addedBy: 'agent',

@@ -1,6 +1,6 @@
 /** The local server answers its own page and scripts on this computer, and no other website. */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { request } from 'node:http';
+import { request, type IncomingMessage } from 'node:http';
 import { Server, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,7 +13,7 @@ let port = 0;
 
 beforeAll(async () => {
   for (const folder of ['raw', '.wikimem']) mkdirSync(join(root, folder));
-  writeFileSync(join(root, 'raw', 'photo.png'), 'png');
+  for (const file of ['photo.png', 'paper.pdf', 'drawing.svg']) writeFileSync(join(root, 'raw', file), file);
   const off = { enabled: false };
   writeFileSync(join(root, '.wikimem', 'scheduler-state.json'), JSON.stringify(
     { automations: { 'connector-sync': off, 'pipeline-watcher': off, observer: off } }));
@@ -32,11 +32,15 @@ afterAll(async () => {
 });
 
 /** The status of the answer. It asks over node:http, since fetch sets the Host header itself */
-function ask(method: string, path: string, headers: Record<string, string> = {}): Promise<number> {
+async function ask(method: string, path: string, headers: Record<string, string> = {}): Promise<number> {
+  return (await answerTo(method, path, headers)).statusCode ?? 0;
+}
+
+function answerTo(method: string, path: string, headers: Record<string, string> = {}): Promise<IncomingMessage> {
   return new Promise((done, fail) => {
     const req = request({ host: '127.0.0.1', port, method, path,
       headers: { host: `localhost:${port}`, 'content-type': 'application/json', connection: 'close', ...headers } },
-    (res) => { res.resume(); done(res.statusCode ?? 0); });
+    (res) => { res.resume(); done(res); });
     req.on('error', fail);
     req.end(method === 'POST' ? '{}' : undefined);
   });
@@ -91,6 +95,19 @@ describe('the local web server', () => {
       const headers = { 'sec-fetch-site': 'same-origin', 'sec-fetch-dest': dest };
       expect(await ask('GET', '/api/pages', headers), dest).toBe(403);
       expect(await ask('GET', '/api/raw/file?path=photo.png', headers), dest).toBe(200);
+    }
+  });
+
+  it('shows up in no frame of another website, and a raw file only in a frame of the app', async () => {
+    const pages = ['/', '/index.html', '/page/x', '/api/pages', '/api/raw', '/oauth/authorize', '/.well-known/oauth-authorization-server', '/mcp'];
+    for (const [path, host] of [...pages.map((path) => [path, 'localhost'] as const), ['/', 'evil.example'] as const]) {
+      const { headers } = await answerTo('GET', path, { host });
+      expect([headers['x-frame-options'], headers['content-security-policy']], path).toEqual(['DENY', "frame-ancestors 'none'"]);
+    }
+    for (const path of ['/api/raw/file?path=paper.pdf', '/api/raw/file?path=drawing.svg', '/api/raw/view/drawing.svg']) {
+      const { headers, statusCode } = await answerTo('GET', path);
+      const policy = `frame-ancestors 'self'${path.endsWith('svg') ? '; sandbox' : ''}`;
+      expect([statusCode, headers['x-frame-options'], headers['content-security-policy']], path).toEqual([200, 'SAMEORIGIN', policy]);
     }
   });
 

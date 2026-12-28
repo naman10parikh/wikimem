@@ -6,7 +6,7 @@ import type {
   ProviderChainConfig,
   ProviderChainId,
 } from './types.js';
-import { ClaudeProvider } from './claude.js';
+import { ClaudeProvider, ModelNotFoundError } from './claude.js';
 import { OpenAIProvider } from './openai.js';
 import { OllamaProvider } from './ollama.js';
 import type { UserConfig } from '../core/config.js';
@@ -129,6 +129,8 @@ class FallbackLLMProvider implements LLMProvider {
       try {
         return await p.chat(messages, options);
       } catch (err: unknown) {
+        // Going on would switch to another company with every call, and nobody would learn why
+        if (err instanceof ModelNotFoundError) throw err;
         const msg = err instanceof Error ? err.message : String(err);
         errors.push(`[${p.name}] ${msg}`);
       }
@@ -212,15 +214,11 @@ function configKeyForOverride(userConfig: UserConfig, override: string): string 
   return undefined;
 }
 
-/** Whether a saved model name can run on this provider */
-function isModelFor(model: string, id: ProviderChainId | null): boolean {
-  if (model.startsWith('gemini-')) return false; // Settings lists Gemini, but no provider here runs it
-  const madeFor = model.startsWith('claude')
-    ? 'claude'
-    : /^(gpt-(?!oss)|chatgpt-|ft:|o\d)/.test(model)
-      ? 'openai'
-      : 'ollama';
-  return madeFor === id;
+/** The provider that runs a model of this name */
+function providerForModel(model: string): ProviderChainId | null {
+  if (model.startsWith('gemini-')) return null; // Settings lists Gemini, but no provider here runs it
+  if (model.startsWith('claude')) return 'claude';
+  return /^(gpt-(?!oss)|chatgpt-|ft:|o\d)/.test(model) ? 'openai' : 'ollama';
 }
 
 /**
@@ -228,11 +226,11 @@ function isModelFor(model: string, id: ProviderChainId | null): boolean {
  * The web Settings page saves a model on every save, a Claude one by default. A model made for another provider
  * than the vault's is left out, and its key too, so a key never reaches the wrong provider.
  */
-export function configForArea(userConfig: UserConfig, area: 'ingest' | 'query'): UserConfig {
+export function configForArea(userConfig: UserConfig, area: 'ingest' | 'query' | 'observer'): UserConfig {
   const block = userConfig.providers;
   const id = normalizeProviderId(block?.primary ?? userConfig.provider ?? 'claude');
   const areaModel = userConfig[`${area}_model` as const];
-  const fits = !areaModel || isModelFor(areaModel, id);
+  const fits = !areaModel || (id !== null && providerForModel(areaModel) === id);
   const apiKey = fits ? userConfig[`${area}_api_key` as const] : undefined;
   const baseUrl = userConfig[`${area}_base_url` as const];
 
@@ -251,16 +249,50 @@ export function configForArea(userConfig: UserConfig, area: 'ingest' | 'query'):
   };
 }
 
+/** Who answers a question from the web page, and with what */
+export interface AskTarget {
+  provider: ProviderChainId | 'claude-code';
+  model?: string;
+  apiKey?: string;
+  baseUrl?: string;
+}
+
+/**
+ * The model that a person picked in the Ask box answers, or else the vault's own. The question comes with pages of the
+ * wiki, so it goes to that company alone, and with a key only if the key belongs to that company.
+ */
+export function askTarget(userConfig: UserConfig, picked: { provider?: string; model?: string }): AskTarget {
+  if (!picked.provider && !picked.model && userConfig.llm_mode === 'claude-code') return { provider: 'claude-code' };
+
+  const own = configForArea(userConfig, 'query');
+  const ownName = userConfig.providers?.primary ?? userConfig.provider ?? 'claude';
+  const ownId = normalizeProviderId(ownName);
+  const id = picked.provider ? normalizeProviderId(picked.provider) : picked.model ? providerForModel(picked.model) : ownId;
+  // Never guess: falling back to Claude would send a local vault's text to a cloud API
+  if (!id) throw new Error(`No provider here runs "${picked.provider || picked.model || ownName}". Use claude, openai or ollama.`);
+
+  // The key saved beside the query model belongs to the company that makes that model
+  const keyOwner = userConfig.query_model ? providerForModel(userConfig.query_model) : ownId;
+  return {
+    provider: id,
+    model: (picked.model || (id === ownId ? own.model : undefined))?.replace(/^ollama\//, ''),
+    apiKey: (keyOwner === id && userConfig.query_api_key) || configKeyForOverride(userConfig, id),
+    baseUrl: own.providers?.keys?.ollama_url,
+  };
+}
+
 /**
  * Resolve LLM provider from vault config: uses `providers` fallback chain when `providers.primary` is set,
  * otherwise the legacy single `provider` field.
  *
  * @param opts.providerOverride — e.g. CLI `-p openai` forces a single provider (no chain).
+ * @param opts.area — the task, so that the model and key saved for it in Settings are used.
  */
 export function createProviderFromUserConfig(
   userConfig: UserConfig,
-  opts?: { providerOverride?: string; model?: string },
+  opts?: { providerOverride?: string; model?: string; area?: 'ingest' | 'query' | 'observer' },
 ): LLMProvider {
+  if (opts?.area) userConfig = configForArea(userConfig, opts.area);
   if (userConfig.llm_mode === 'claude-code' && !opts?.providerOverride) {
     return new ClaudeCodeProvider();
   }

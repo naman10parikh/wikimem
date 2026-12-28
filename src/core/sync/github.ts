@@ -111,10 +111,11 @@ function todayDate(): string {
 function frontmatter(fields: Record<string, string | number | boolean | string[]>): string {
   const lines = ['---'];
   for (const [key, val] of Object.entries(fields)) {
+    // A JSON string is a valid YAML string, with quotes and backslashes escaped
     if (Array.isArray(val)) {
-      lines.push(`${key}: [${val.map((v) => `"${v}"`).join(', ')}]`);
+      lines.push(`${key}: [${val.map((v) => JSON.stringify(v)).join(', ')}]`);
     } else if (typeof val === 'string') {
-      lines.push(`${key}: "${val.replace(/"/g, '\\"')}"`);
+      lines.push(`${key}: ${JSON.stringify(val)}`);
     } else {
       lines.push(`${key}: ${String(val)}`);
     }

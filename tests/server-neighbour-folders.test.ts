@@ -100,7 +100,7 @@ describe('a folder beside wiki/ or raw/ whose name starts the same way', () => {
 
   it('sends an SVG so that a script inside it cannot run', async () => {
     for (const path of ['/api/raw/file?path=picture.svg', '/api/raw/view/picture.svg']) {
-      expect((await send('GET', path)).headers.get('content-security-policy'), path).toBe('sandbox');
+      expect((await send('GET', path)).headers.get('content-security-policy'), path).toMatch(/(^|; )sandbox$/);
     }
   });
 });
