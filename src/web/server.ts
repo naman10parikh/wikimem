@@ -1,4 +1,4 @@
-import express from 'express';
+import express, { type Request, type Response, type NextFunction } from 'express';
 import { readFileSync, existsSync, writeFileSync, mkdirSync, readdirSync, statSync, renameSync, unlinkSync as fsUnlinkSync, chmodSync } from 'node:fs';
 import { join, resolve, extname, basename, dirname, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +9,8 @@ import { getBundledCredentials, getBundledDeviceFlowClientId, hasBundledDefaults
 import { loadConfig as readUserConfig, type UserConfig } from '../core/config.js';
 import { isPrivacyAccepted, markPrivacyAccepted, deleteAllVaultData, ensureVaultGitignore } from '../core/privacy.js';
 import { registerOAuthRoutes } from '../mcp/oauth-server.js';
+import { extractBearerToken, isFromAnotherSite, isFromThisComputer, isSameSecret } from '../mcp/oauth-helpers.js';
+import { getApprovalCode } from '../mcp/oauth-store.js';
 import { registerMcpHttpRoutes } from '../mcp/http-server.js';
 import { McpClient, type ConnectPrepared, canonicalizeResource } from '../core/mcp-client/index.js';
 
@@ -48,6 +50,33 @@ function isInside(folder: string, target: string): boolean {
   const base = resolve(folder);
   const path = resolve(target);
   return path === base || path.startsWith(base + sep);
+}
+
+/** Made for other machines and tunnels: /mcp gives nothing without a token from the sign-in at /oauth */
+const OPEN_TO_ALL = /^\/(mcp|oauth|\.well-known)(\/|$)/i;
+/** Called by other machines too, but never from a web page */
+const FOR_MACHINES = /^\/api\/(webhook|agentdial)\//i;
+/** Where a provider's sign-in page sends the browser back to, guarded by a one-time state */
+const SIGN_IN_RETURN = /^\/api\/(auth|mcp-client)\/callback\/?$/i;
+
+/**
+ * The app has no sign-in, so it answers only its own page. The host must be a name of this computer, or a website that
+ * points its own name at 127.0.0.1 could read everything. A request that a tunnel passed on comes from outside, whatever
+ * its host says. Another website gets nothing from /api and changes nothing.
+ * A request without these headers (curl, a script) works as before.
+ */
+function onlyOwnPage(req: Request, res: Response, next: NextFunction): void {
+  const { origin, 'sec-fetch-site': site, 'sec-fetch-dest': dest = 'empty' } = req.headers;
+  const isLocal = isFromThisComputer(req);
+  const isForeign = isFromAnotherSite(req);
+  const isOrder = /^\/api(\/|$)/i.test(req.path) || !['GET', 'HEAD'].includes(req.method);
+  // The page asks /api with fetch. A link or a picture inside a wiki page must not start anything there
+  const isFromText = site === 'same-origin' && dest !== 'empty' && !/^\/api\/raw\//i.test(req.path);
+
+  let allowed = isLocal && (!isOrder || SIGN_IN_RETURN.test(req.path) || !(isForeign || isFromText));
+  if (FOR_MACHINES.test(req.path)) allowed = isLocal ? !isForeign : origin === undefined && site === undefined;
+  if (allowed || OPEN_TO_ALL.test(req.path)) next();
+  else res.status(403).json({ error: 'Refused: wikimem answers only its own page on this computer' });
 }
 
 // In-memory cache for /api/graph — invalidated when wiki dir mtime changes
@@ -195,6 +224,7 @@ export function createServer(vaultRoot: string, port: number): void {
     pipelineEvents.initPersistence(vaultRoot);
   }).catch(() => {});
 
+  app.use(onlyOwnPage);
   app.use(express.json());
   app.use(express.urlencoded({ extended: true }));
 
@@ -2534,19 +2564,21 @@ export function createServer(vaultRoot: string, port: number): void {
     }
   });
 
+  /** The key in the address of the ingest webhook. Made on first use, then kept in the vault. */
+  function webhookKey(): string {
+    const webhookIdPath = join(vaultRoot, '.wikimem', 'webhook-id.txt');
+    const saved = existsSync(webhookIdPath) ? readFileSync(webhookIdPath, 'utf-8').trim() : '';
+    if (saved) return saved;
+    const fresh = randomBytes(16).toString('hex');
+    mkdirSync(dirname(webhookIdPath), { recursive: true });
+    writeFileSync(webhookIdPath, fresh, { mode: 0o600 });
+    return fresh;
+  }
+
   // GET /api/auth/webhook-url — return the persistent ingest webhook URL for this user
   app.get('/api/auth/webhook-url', (_req, res) => {
     try {
-      const webhookIdPath = join(vaultRoot, '.wikimem', 'webhook-id.txt');
-      let webhookId: string;
-      if (existsSync(webhookIdPath)) {
-        webhookId = readFileSync(webhookIdPath, 'utf-8').trim();
-      } else {
-        webhookId = randomBytes(16).toString('hex');
-        mkdirSync(dirname(webhookIdPath), { recursive: true });
-        writeFileSync(webhookIdPath, webhookId, 'utf-8');
-      }
-      res.json({ url: `http://localhost:${port}/api/webhook/ingest?key=${webhookId}` });
+      res.json({ url: `http://localhost:${port}/api/webhook/ingest?key=${webhookKey()}` });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       res.status(500).json({ error: `Webhook URL failed: ${msg}` });
@@ -2871,9 +2903,22 @@ export function createServer(vaultRoot: string, port: number): void {
   // Track files currently being ingested by webhook to avoid double-ingest with watcher
   const webhookIngestingFiles = new Set<string>();
 
+  // The other webhooks: a script on this computer may call them. A caller from outside needs the same key, because one
+  // of them answers from the wiki and each can add to it.
+  app.post(['/api/webhook/github', '/api/webhook/slack', '/api/agentdial/email', '/api/agentdial/slack'], (req, res, next) => {
+    if (isFromThisComputer(req) || isSameSecret(String(req.query['key'] ?? ''), webhookKey())) return next();
+    res.status(401).json({ error: 'From outside this computer the address needs ?key=..., the key that Connectors, Webhook shows' });
+  });
+
   // POST /api/webhook/ingest — accept external content, run ingest pipeline
   app.post('/api/webhook/ingest', async (req, res) => {
     try {
+      // The key in the address, and the token from Settings, Automations when one is set there
+      const token = String(loadAutomationSettings()['webhook']?.['token'] ?? '').trim();
+      if (!isSameSecret(String(req.query['key'] ?? ''), webhookKey()) || (token && !isSameSecret(extractBearerToken(req) ?? '', token))) {
+        res.status(401).json({ error: 'The key in the webhook address, or the Bearer token, is missing or wrong. Connectors, Webhook shows the whole address' });
+        return;
+      }
       const { content, title, source, tags, metadata } = req.body as {
         content?: string;
         title?: string;
@@ -4674,7 +4719,8 @@ export function createServer(vaultRoot: string, port: number): void {
       process.exit(1);
     } else {
       console.log(`\n  wikimem web UI running at http://localhost:${port}`);
-      console.log(`  Vault: ${vaultRoot}\n`);
+      console.log(`  Vault: ${vaultRoot}`);
+      console.log(`  Approval code for apps outside this computer, such as Claude through a tunnel: ${getApprovalCode()}\n`);
     }
   });
 }

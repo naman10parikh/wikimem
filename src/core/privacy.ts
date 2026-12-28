@@ -16,6 +16,8 @@ const GITIGNORE_BLOCK = `# wikimem — privacy protection
 .wikimem/api-keys.json
 .wikimem/mcp-client-tokens.json
 .wikimem/oauth-secret
+.wikimem/webhook-id.txt
+.wikimem/automations.json
 .wikimem/observer-experiment-log.json
 raw/
 config.yaml
@@ -44,6 +46,8 @@ const REQUIRED_ENTRIES = [
   '.wikimem/api-keys.json',
   '.wikimem/mcp-client-tokens.json',
   '.wikimem/oauth-secret',
+  '.wikimem/webhook-id.txt',
+  '.wikimem/automations.json',
   'raw/',
   'config.yaml',
 ];

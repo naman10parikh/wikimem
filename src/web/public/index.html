@@ -8,9 +8,10 @@
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Instrument+Serif&family=JetBrains+Mono:wght@400;500&display=swap"
       rel="stylesheet"
     />
-    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
-    <script src="https://d3js.org/d3.v7.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/turndown@7.1.2/dist/turndown.js"></script>
+    <!-- The browser runs these only if they match their hash. A new version needs its new hash. -->
+    <script src="https://cdn.jsdelivr.net/npm/marked@15.0.12/marked.min.js" integrity="sha256-Pn59f+s+XVjLbIBPaKtcJMx+XrYnD9bly7kSRzkhfQw=" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/d3@7.9.2/dist/d3.min.js" integrity="sha256-kSERCY6plQOm9JZzYdK73J2/WM+cZ4yOJ+WwLRoH8ME=" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/turndown@7.1.2/dist/turndown.js" integrity="sha256-sDhGfsuRZVcNRFrUk7N5eRPQ5AyK8waYCYNszAG3p/w=" crossorigin="anonymous"></script>
     <style>
       *,
       *::before,
@@ -11999,7 +12000,7 @@
       }
 
       function esc(s) {
-        return String(s)
+        return String(s || s === 0 ? s : "")
           .replace(/&/g, "&amp;")
           .replace(/</g, "&lt;")
           .replace(/>/g, "&gt;")
@@ -12073,10 +12074,10 @@
         el.innerHTML = titles
           .map(
             (title) =>
-              `<div class="tree-item bookmark-row" onclick="openPage(${JSON.stringify(title)})">
+              `<div class="tree-item bookmark-row" onclick="openPage(this.dataset.title)" data-title="${esc(title)}">
           <span style="margin-right:6px;opacity:0.85">★</span>
           <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">${esc(title)}</span>
-          <button type="button" class="bookmark-remove" onclick="event.stopPropagation();toggleBookmarkTitle(${JSON.stringify(title)})" title="Remove">×</button>
+          <button type="button" class="bookmark-remove" onclick="event.stopPropagation();toggleBookmarkTitle(this.dataset.title)" data-title="${esc(title)}" title="Remove">×</button>
         </div>`,
           )
           .join("");
@@ -12214,10 +12215,85 @@
         marked.setOptions({ gfm: true, breaks: false });
       }
 
+      // A page may hold HTML, and pages come from the web, from other people and from models. So the HTML of a page
+      // is written anew: only these tags and attributes, every value escaped. All else shows as text.
+      const HTML_TAGS = new Set(
+        "a abbr address article aside b blockquote br caption center cite code col colgroup dd del details dfn div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 header hr i img input ins kbd li main mark nav ol p picture pre q rp rt ruby s samp section small source span strike strong sub summary sup table tbody td tfoot th thead time tr tt u ul var audio video wbr".split(" "),
+      );
+      const HTML_ATTRS = new Set(
+        "align alt checked colspan controls datetime dir height lang loading loop media muted open rel reversed rowspan scope sizes span start title type valign value width".split(" "),
+      );
+      const HTML_STYLE =
+        /^\s*(?:(?:background-)?color|(?:text|vertical)-align|float|font-(?:size|style|weight)|text-decoration|(?:max-|min-)?(?:height|width)|border-radius)\s*:[\w\s#%.,()+*-]+$/i;
+      // One tag with well-formed attributes, one comment, or text
+      const HTML_PART =
+        /<!--[\s\S]*?(?:-->|$)|<(\/?)([a-z][a-z0-9]*)((?:\s+[^\s"'<>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>\x60]+))?)*)\s*\/?>|[^<]+|</gi;
+      const HTML_ATTR =
+        /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>\x60]+)))?/g;
+
+      // Escapes text that is HTML already: &lt; stays as it is
+      function escHtmlText(s) {
+        return esc(s).replace(/&amp;(#\d{1,7}|#x[\da-f]{1,6}|[a-z][\da-z]{1,31});/gi, "&$1;");
+      }
+
+      // The value of an attribute as the browser reads it
+      function plainAttr(s) {
+        return s.replace(/&(?:#(\d{1,7})|#x([\da-f]{1,6})|(amp|lt|gt|quot|apos));/gi, (_, dec, hex, name) =>
+          name
+            ? { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" }[name.toLowerCase()]
+            : String.fromCodePoint(Math.min(dec ? +dec : parseInt(hex, 16), 0x10ffff)),
+        );
+      }
+
+      // http, https, mailto, a place in this page or a path of this app. Browsers skip blanks before the colon.
+      function safeUrl(url) {
+        const scheme = /^([^/?#]*?):/.exec(url.replace(/[\x00-\x20]/g, ""));
+        return !scheme || /^(?:https?|mailto)$/i.test(scheme[1]);
+      }
+
+      // An address from another server opens only as a web page
+      function webUrl(url) {
+        return /^https?:\/\//i.test(url) ? url : "";
+      }
+
+      function safeAttr(tag, name, value) {
+        if (name === "href" || name === "poster") return safeUrl(value);
+        if (name === "src") return safeUrl(value) || (tag === "img" && /^data:image\//i.test(value));
+        if (name === "srcset") return value.split(",").every((one) => safeUrl(one.trim()));
+        if (name === "class") return /^language-\S*$/.test(value);
+        if (name === "style") return value.split(";").every((one) => !one.trim() || HTML_STYLE.test(one));
+        if (name === "target") return value === "_blank";
+        return HTML_ATTRS.has(name);
+      }
+
+      function cleanHtml(html) {
+        return html.replace(HTML_PART, (part, end, name, attrs) => {
+          if (part.startsWith("<!--")) return "";
+          const tag = (name || "").toLowerCase();
+          const tickBox = tag === "input" && /\btype\s*=\s*["']?checkbox\b/i.test(attrs);
+          if (!HTML_TAGS.has(tag) || (tag === "input" && !tickBox)) return escHtmlText(part);
+          if (end) return "</" + tag + ">";
+          let out = "<" + tag;
+          for (const [, key, quoted, single, bare] of attrs.matchAll(HTML_ATTR)) {
+            const attr = key.toLowerCase();
+            const value = plainAttr(quoted ?? single ?? bare ?? "");
+            if (safeAttr(tag, attr, value)) out += " " + attr + '="' + esc(value) + '"';
+          }
+          return out + (tickBox ? " disabled>" : ">");
+        });
+      }
+
+      // Changes the text between the tags, never a tag, in HTML that renderMarkdown made
+      function replaceInText(html, pattern, change) {
+        return html.replace(/<[^>]*>|[^<]+/g, (part) =>
+          part[0] === "<" ? part : part.replace(pattern, change),
+        );
+      }
+
       function renderMarkdown(md) {
         if (typeof marked !== "undefined") {
           try {
-            return marked.parse(md);
+            return cleanHtml(marked.parse(md));
           } catch (e) {}
         }
         let html = esc(md);
@@ -12237,10 +12313,11 @@
       }
 
       function renderWikilinks(html) {
-        return html.replace(
+        return replaceInText(
+          html,
           /\[\[([^\]]+)\]\]/g,
           (_, name) =>
-            `<a href="#" class="wikilink" data-wikilink="${esc(name)}" onclick="event.preventDefault();if(!state.editing)openPage('${esc(name)}')">${esc(name)}</a>`,
+            `<a href="#" class="wikilink" data-wikilink="${name}" onclick="event.preventDefault();if(!state.editing)openPage(this.dataset.wikilink)">${name}</a>`,
         );
       }
 
@@ -12250,7 +12327,7 @@
           a.dataset.wikilink = target;
           a.setAttribute(
             "onclick",
-            `event.preventDefault();if(!state.editing)openPage('${target.replace(/'/g, "\\'")}')`,
+            "event.preventDefault();if(!state.editing)openPage(this.dataset.wikilink)",
           );
         });
       }
@@ -12297,7 +12374,7 @@
             const label = String(src)
               .replace(/^raw\//, "")
               .replace(/^.*\//, "");
-            return `<li id="cite-${i + 1}"><a href="#" class="wiki-source-link" onclick="event.preventDefault();openRawFile('${esc(String(src))}')">${esc(label)}</a></li>`;
+            return `<li id="cite-${i + 1}"><a href="#" class="wiki-source-link" onclick="event.preventDefault();openRawFile(this.dataset.path)" data-path="${esc(String(src))}">${esc(label)}</a></li>`;
           })
           .join("");
 
@@ -12575,7 +12652,7 @@
         for (let i = 0; i < crumbParts.length - 1; i++) {
           const crumbPath = crumbParts.slice(0, i + 1).join("/");
           bcHtml += `<span class="breadcrumb-sep" style="cursor:default">›</span>`;
-          bcHtml += `<span onclick="showFolderView('${esc(crumbPath)}')" style="cursor:pointer">${esc(crumbParts[i])}</span>`;
+          bcHtml += `<span onclick="showFolderView(this.dataset.path)" data-path="${esc(crumbPath)}" style="cursor:pointer">${esc(crumbParts[i])}</span>`;
         }
         // Last segment (current folder) — not clickable
         bcHtml += `<span class="breadcrumb-sep" style="cursor:default">›</span>`;
@@ -12612,7 +12689,7 @@
             const childCount = countFiles(dir.children || []);
             const subPath = folderPath + "/" + dir.name;
             const subIcon = folderIcons[dir.name.toLowerCase()] || "📁";
-            html += `<div class="folder-view-subfolder" onclick="showFolderView('${esc(subPath)}')">
+            html += `<div class="folder-view-subfolder" onclick="showFolderView(this.dataset.path)" data-path="${esc(subPath)}">
               <span class="folder-view-item-icon">${subIcon}</span>
               <span class="folder-view-subfolder-name">${esc(dir.name)}</span>
               <span class="folder-view-subfolder-count">${childCount} ${childCount === 1 ? "item" : "items"}</span>
@@ -12625,9 +12702,9 @@
             const summary = file.summary ? esc(file.summary) : "";
             const clickFn =
               file.type === "wiki"
-                ? `openPage(${JSON.stringify(label)})`
-                : `viewRawFile(${JSON.stringify(file.path)})`;
-            html += `<div class="folder-view-item" onclick="${clickFn}">
+                ? "openPage(this.dataset.title)"
+                : "viewRawFile(this.dataset.path)";
+            html += `<div class="folder-view-item" onclick="${clickFn}" data-title="${esc(label)}" data-path="${esc(file.path)}">
               <span class="folder-view-item-icon">${fileIconStr}</span>
               <span class="folder-view-item-name">${esc(label)}</span>
               ${summary ? `<span class="folder-view-item-summary">${summary}</span>` : ""}
@@ -12913,10 +12990,10 @@
 
             // Date-stamp directories get special calendar treatment
             if (node.isDateDir) {
-              html += `<div class="tree-item tree-folder tree-date-dir" style="padding-left:${8 + indent}px" oncontextmenu="showTreeContextMenu(event,'${esc(node.name)}','${esc(node.path || "")}','dir'); return false;">
+              html += `<div class="tree-item tree-folder tree-date-dir" style="padding-left:${8 + indent}px" oncontextmenu="showTreeContextMenu(event,this.dataset.name,this.dataset.path,'dir'); return false;" data-name="${esc(node.name)}" data-path="${esc(node.path || "")}">
                 <span class="tree-chevron ${chevClass}" id="chev-${id}" onclick="event.stopPropagation();toggleFolder('${id}', this.closest('.tree-item'))">${chevronSvg}</span>
                 <span class="tree-icon tree-date-icon">${SVG_ICONS.calendar}</span>
-                <span class="tree-label tree-date-label" onclick="event.stopPropagation();viewDateFolder('${esc(node.name)}')">${esc(node.name)}</span>
+                <span class="tree-label tree-date-label" onclick="event.stopPropagation();viewDateFolder(this.dataset.name)" data-name="${esc(node.name)}">${esc(node.name)}</span>
                 <span class="tree-badge tree-date-badge">${childCount}</span>
               </div>`;
               html += `<div class="tree-children collapsed" id="${id}">${renderTreeNodes(node.children, depth + 1, rootType)}</div>`;
@@ -12932,7 +13009,7 @@
               raw: "📦",
             };
             const folderIcon = folderIcons[node.name.toLowerCase()] || "📁";
-            html += `<div class="tree-item tree-folder" style="padding-left:${8 + indent}px" onclick="toggleFolder('${id}', this)" oncontextmenu="showTreeContextMenu(event,'${esc(node.name)}','${esc(node.path || "")}','dir'); return false;" ondragover="event.preventDefault();this.style.background='var(--accent-dim)'" ondragleave="this.style.background=''" ondrop="event.preventDefault();this.style.background='';handleFileDragDrop(event,'${esc(node.path)}','${rootType}')">
+            html += `<div class="tree-item tree-folder" style="padding-left:${8 + indent}px" onclick="toggleFolder('${id}', this)" oncontextmenu="showTreeContextMenu(event,this.dataset.name,this.dataset.path,'dir'); return false;" data-name="${esc(node.name)}" data-path="${esc(node.path || "")}" ondragover="event.preventDefault();this.style.background='var(--accent-dim)'" ondragleave="this.style.background=''" ondrop="event.preventDefault();this.style.background='';handleFileDragDrop(event,this.dataset.path,'${rootType}')">
             <span class="tree-chevron ${chevClass}" id="chev-${id}">${chevronSvg}</span>
             <span class="tree-icon">${folderIcon}</span>
             <span class="tree-label">${esc(node.name)}</span>
@@ -12946,15 +13023,15 @@
             // Shift+click also opens a new tab (foreground). Plain click = replace current.
             const click =
               node.type === "wiki"
-                ? `handleTreeItemClick(event,'${esc(label)}','wiki')`
-                : `handleTreeItemClick(event,'${esc(node.path)}','raw')`;
+                ? "handleTreeItemClick(event,this.dataset.pageTitle,'wiki')"
+                : "handleTreeItemClick(event,this.dataset.pagePath,'raw')";
             const starIcon = node.type === "wiki"
-              ? `<span class="bookmark-star" style="margin-left:auto;padding:0 4px;opacity:0.4;cursor:pointer;display:flex;align-items:center;flex-shrink:0" title="${isBookmarked(label) ? "Remove bookmark" : "Bookmark"}" onclick="event.stopPropagation();toggleBookmarkTitle('${esc(label)}')">${isBookmarked(label) ? starFilled : starOutline}</span>`
+              ? `<span class="bookmark-star" style="margin-left:auto;padding:0 4px;opacity:0.4;cursor:pointer;display:flex;align-items:center;flex-shrink:0" title="${isBookmarked(label) ? "Remove bookmark" : "Bookmark"}" onclick="event.stopPropagation();toggleBookmarkTitle(this.closest('.tree-item').dataset.pageTitle)">${isBookmarked(label) ? starFilled : starOutline}</span>`
               : "";
             const rawDateStamp = (rootType === "raw" && node.mtime)
               ? `<span class="tree-raw-date" style="margin-left:auto;font-size:10px;color:var(--text-muted);flex-shrink:0;padding-left:4px" title="${esc(node.mtime)}">${typeof formatTimeAgo === "function" ? formatTimeAgo(node.mtime) : ""}</span>`
               : "";
-            html += `<div class="tree-item tree-file" style="padding-left:${8 + indent}px" onclick="${click}" oncontextmenu="showTreeContextMenu(event,'${esc(label)}','${esc(node.path || "")}','${node.type}'); return false;" data-page-title="${esc(label)}" data-page-path="${esc(node.path || "")}" draggable="true" ondragstart="event.dataTransfer.setData('text/plain',JSON.stringify({title:'${esc(label)}',path:'${esc(node.path || "")}',type:'${node.type}'}));event.dataTransfer.effectAllowed='move'">
+            html += `<div class="tree-item tree-file" style="padding-left:${8 + indent}px" onclick="${click}" oncontextmenu="showTreeContextMenu(event,this.dataset.pageTitle,this.dataset.pagePath,this.dataset.type); return false;" data-type="${esc(node.type)}" data-page-title="${esc(label)}" data-page-path="${esc(node.path || "")}" draggable="true" ondragstart="event.dataTransfer.setData('text/plain',JSON.stringify({title:this.dataset.pageTitle,path:this.dataset.pagePath,type:this.dataset.type}));event.dataTransfer.effectAllowed='move'">
             <span class="tree-chevron-spacer"></span>
             <span class="tree-icon">${icon}</span>
             <span class="tree-label">${esc(label)}</span>
@@ -13104,6 +13181,9 @@
             if (vType === "connectors") initConnectorsView();
             if (vType === "observer") loadObserverView();
           }
+        } else if (state.tabs.find((t) => t.id === tabId)?.type === "raw") {
+          if (tabId.startsWith("raw:")) viewRawFile(tabId.slice("raw:".length));
+          else viewDateFolder(tabId.slice("date-folder:".length));
         } else {
           openPage(tabId, true);
         }
@@ -13140,16 +13220,16 @@
             const dirtyDot = t.dirty
               ? '<span class="tab-dirty-dot"></span>'
               : "";
-            return `<div class="tab${active}" data-tab-idx="${idx}" draggable="true" title="${esc(t.title)}" onclick="activateTab('${esc(t.id)}')"
+            return `<div class="tab${active}" data-tab-idx="${idx}" draggable="true" title="${esc(t.title)}" data-tab-id="${esc(t.id)}" onclick="activateTab(this.dataset.tabId)"
           ondragstart="event.dataTransfer.setData('tab-idx','${idx}');event.dataTransfer.effectAllowed='move';this.style.opacity='0.4'"
           ondragend="this.style.opacity='1'"
           ondragover="event.preventDefault();this.classList.add('tab-drag-over')"
           ondragleave="this.classList.remove('tab-drag-over')"
           ondrop="event.preventDefault();this.classList.remove('tab-drag-over');reorderTab(+event.dataTransfer.getData('tab-idx'),${idx})"
-          oncontextmenu="event.preventDefault();showTabContextMenu(event,'${esc(t.id)}',${idx})">
+          oncontextmenu="event.preventDefault();showTabContextMenu(event,this.dataset.tabId,${idx})">
           <span class="tab-icon">${icon}</span>
           <span class="tab-label">${esc(t.title)}</span>${dirtyDot}
-          <button class="tab-close" onclick="event.stopPropagation();closeTab('${esc(t.id)}')">&times;</button>
+          <button class="tab-close" onclick="event.stopPropagation();closeTab(this.closest('.tab').dataset.tabId)">&times;</button>
         </div>`;
           })
           .join("");
@@ -13262,7 +13342,7 @@
           const items = outgoing
             .map(
               (name) =>
-                `<li><a href="#" class="wikilink" data-wikilink="${esc(name)}" onclick="event.preventDefault();if(!state.editing)openPage('${esc(name)}')">${esc(name)}</a></li>`,
+                `<li><a href="#" class="wikilink" data-wikilink="${esc(name)}" onclick="event.preventDefault();if(!state.editing)openPage(this.dataset.wikilink)">${esc(name)}</a></li>`,
             )
             .join("");
           parts.push(
@@ -13470,24 +13550,24 @@
           const tags = (fm.tags || [])
             .map(
               (t) =>
-                `<span class="meta-tag-chip">${esc(t)}<button class="chip-remove" onclick="event.stopPropagation();removePageTag('${esc(page.title)}','${esc(t)}')" title="Remove tag">&times;</button></span>`,
+                `<span class="meta-tag-chip">${esc(t)}<button class="chip-remove" onclick="event.stopPropagation();removePageTag(this.dataset.title,this.dataset.tag)" data-title="${esc(page.title)}" data-tag="${esc(t)}" title="Remove tag">&times;</button></span>`,
             )
             .join("");
           const related = (fm.related || [])
             .map((r) => {
               const name = r.replace(/^\[\[|\]\]$/g, "");
-              return `<span class="meta-related-editable" onclick="openPage('${esc(name)}')">${esc(name)}<button class="rel-remove" onclick="event.stopPropagation();removePageRelated('${esc(page.title)}','${esc(r)}')" title="Remove related">&times;</button></span>`;
+              return `<span class="meta-related-editable" onclick="openPage(this.dataset.title)" data-title="${esc(name)}">${esc(name)}<button class="rel-remove" onclick="event.stopPropagation();removePageRelated(this.dataset.title,this.dataset.related)" data-title="${esc(page.title)}" data-related="${esc(r)}" title="Remove related">&times;</button></span>`;
             })
             .join("");
           const sourcePaths = (fm.sources || [])
             .map((s) => {
               const short = String(s).split("/").slice(-2).join("/");
-              return `<span class="meta-source-editable" title="${esc(s)}"><span>${esc(short)}</span><button class="src-remove" onclick="event.stopPropagation();removePageSource('${esc(page.title)}','${esc(s)}')" title="Remove source">&times;</button></span>`;
+              return `<span class="meta-source-editable" title="${esc(s)}"><span>${esc(short)}</span><button class="src-remove" onclick="event.stopPropagation();removePageSource(this.dataset.title,this.dataset.source)" data-title="${esc(page.title)}" data-source="${esc(s)}" title="Remove source">&times;</button></span>`;
             })
             .join("");
 
           const typeOptions = ["source", "entity", "concept", "synthesis"];
-          const typeSelect = `<select class="meta-type-select" onchange="changePageType('${esc(page.title)}',this.value)">${typeOptions.map((t) => `<option value="${t}"${(fm.type || "") === t ? " selected" : ""}>${t}</option>`).join("")}</select>`;
+          const typeSelect = `<select class="meta-type-select" onchange="changePageType(this.dataset.title,this.value)" data-title="${esc(page.title)}">${typeOptions.map((t) => `<option value="${t}"${(fm.type || "") === t ? " selected" : ""}>${t}</option>`).join("")}</select>`;
 
           const skipKeys = new Set([
             "tags",
@@ -13509,7 +13589,7 @@
               const label = String(k)
                 .replace(/_/g, " ")
                 .replace(/\b\w/g, (c) => c.toUpperCase());
-              return `<div class="meta-row"><span class="meta-key">${esc(label)}</span><div class="meta-val"><span class="meta-val-editable" onclick="startEditProperty(this,'${esc(page.title)}','${esc(k)}')">${esc(val)}</span></div></div>`;
+              return `<div class="meta-row"><span class="meta-key">${esc(label)}</span><div class="meta-val"><span class="meta-val-editable" onclick="startEditProperty(this,this.dataset.title,this.dataset.key)" data-title="${esc(page.title)}" data-key="${esc(k)}">${esc(val)}</span></div></div>`;
             })
             .join("");
 
@@ -13520,14 +13600,14 @@
           </div>
           <div class="meta-props-grid">
             <div class="meta-row"><span class="meta-key">Type</span><div class="meta-val">${typeSelect}</div></div>
-            ${fm.created ? `<div class="meta-row"><span class="meta-key">Created</span><div class="meta-val"><span class="meta-date meta-val-editable" onclick="startEditProperty(this,'${esc(page.title)}','created')">${esc(humanDate(fm.created))}</span></div></div>` : ""}
-            ${fm.updated ? `<div class="meta-row"><span class="meta-key">Updated</span><div class="meta-val"><span class="meta-date meta-val-editable" onclick="startEditProperty(this,'${esc(page.title)}','updated')">${esc(humanDate(fm.updated))}</span></div></div>` : ""}
-            <div class="meta-row"><span class="meta-key">Tags</span><div class="meta-val">${tags}<span class="meta-add-chip" onclick="startInlineTagAdd(this,'${esc(page.title)}')">+</span></div></div>
-            <div class="meta-row"><span class="meta-key">Sources</span><div class="meta-val">${sourcePaths}<span class="meta-add-chip" onclick="startInlineSourceAdd(this,'${esc(page.title)}')">+</span></div></div>
-            <div class="meta-row"><span class="meta-key">Related</span><div class="meta-val">${related}<span class="meta-add-chip" onclick="startInlineRelatedAdd(this,'${esc(page.title)}')">+</span></div></div>
+            ${fm.created ? `<div class="meta-row"><span class="meta-key">Created</span><div class="meta-val"><span class="meta-date meta-val-editable" onclick="startEditProperty(this,this.dataset.title,'created')" data-title="${esc(page.title)}">${esc(humanDate(fm.created))}</span></div></div>` : ""}
+            ${fm.updated ? `<div class="meta-row"><span class="meta-key">Updated</span><div class="meta-val"><span class="meta-date meta-val-editable" onclick="startEditProperty(this,this.dataset.title,'updated')" data-title="${esc(page.title)}">${esc(humanDate(fm.updated))}</span></div></div>` : ""}
+            <div class="meta-row"><span class="meta-key">Tags</span><div class="meta-val">${tags}<span class="meta-add-chip" onclick="startInlineTagAdd(this,this.dataset.title)" data-title="${esc(page.title)}">+</span></div></div>
+            <div class="meta-row"><span class="meta-key">Sources</span><div class="meta-val">${sourcePaths}<span class="meta-add-chip" onclick="startInlineSourceAdd(this,this.dataset.title)" data-title="${esc(page.title)}">+</span></div></div>
+            <div class="meta-row"><span class="meta-key">Related</span><div class="meta-val">${related}<span class="meta-add-chip" onclick="startInlineRelatedAdd(this,this.dataset.title)" data-title="${esc(page.title)}">+</span></div></div>
             ${customRows}
             <div class="meta-row"><span class="meta-key">Stats</span><div class="meta-val"><span class="meta-stat">${[`${page.wordCount} words`, `${estimateReadingMinutes(page.wordCount)} min read`, `${page.wikilinks.length} links`].join(' · ')}</span></div></div>
-            <div><span class="meta-add-prop" onclick="startAddProperty(this,'${esc(page.title)}')">+ Add property</span></div>
+            <div><span class="meta-add-prop" onclick="startAddProperty(this,this.dataset.title)" data-title="${esc(page.title)}">+ Add property</span></div>
           </div>`;
 
           let stripped = (page.content || "").replace(
@@ -13604,7 +13684,7 @@
             const items = backlinks
               .map(
                 (b) =>
-                  `<li><a class="wikilink" onclick="openPage('${esc(b)}')">${esc(b)}</a></li>`,
+                  `<li><a class="wikilink" onclick="openPage(this.dataset.title)" data-title="${esc(b)}">${esc(b)}</a></li>`,
               )
               .join("");
             const summaryLabel = `Linked mentions · ${backlinks.length}`;
@@ -13651,16 +13731,35 @@
             const body = document.getElementById("page-body");
             body.innerHTML = `<div style="padding:48px 0;text-align:center;color:var(--text-muted)">
               <div style="font-size:15px;margin-bottom:16px">Page <strong style="color:var(--text)">"${esc(title)}"</strong> doesn't exist yet.</div>
-              <button class="btn-primary" onclick="(async()=>{
-                const slug='${esc(title)}'.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-\$/g,'');
-                const today=new Date().toISOString().split('T')[0];
-                const tpl='---\\ntitle: &quot;${esc(title)}&quot;\\ntype: concept\\ncreated: &quot;'+today+'&quot;\\nupdated: &quot;'+today+'&quot;\\ntags: []\\nsources: []\\nrelated: []\\nsummary: &quot;&quot;\\n---\\n\\n# ${esc(title)}\\n\\nWrite your content here...\\n';
-                try{const res=await fetch('/api/pages',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:'${esc(title)}',slug,content:tpl})});const data=await res.json();if(data.error){showToast('Error: '+data.error);return;}await loadTree();await loadHome();await openPage('${esc(title)}');enterEditMode(tpl);}catch(e){showToast('Failed to create page');}
-              })()">Create "${esc(title)}"</button>
+              <button class="btn-primary" onclick="createMissingPage(this.dataset.title)" data-title="${esc(title)}">Create "${esc(title)}"</button>
             </div>`;
           } else {
             console.error("Failed to open page:", err);
           }
+        }
+      }
+
+      async function createMissingPage(title) {
+        const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+        const today = new Date().toISOString().split("T")[0];
+        const tpl = `---\ntitle: ${JSON.stringify(title)}\ntype: concept\ncreated: "${today}"\nupdated: "${today}"\ntags: []\nsources: []\nrelated: []\nsummary: ""\n---\n\n# ${title}\n\nWrite your content here...\n`;
+        try {
+          const res = await fetch("/api/pages", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ title, slug, content: tpl }),
+          });
+          const data = await res.json();
+          if (data.error) {
+            showToast("Error: " + data.error);
+            return;
+          }
+          await loadTree();
+          await loadHome();
+          await openPage(title);
+          enterEditMode(tpl);
+        } catch (e) {
+          showToast("Failed to create page");
         }
       }
 
@@ -13769,7 +13868,7 @@
           list.innerHTML = similar
             .map(
               (p) =>
-                `<span class="backlink-item" onclick="openPage('${esc(p.title)}')">${esc(p.title)}</span>`
+                `<span class="backlink-item" onclick="openPage(this.dataset.title)" data-title="${esc(p.title)}">${esc(p.title)}</span>`
             )
             .join("");
           section.style.display = "";
@@ -13960,7 +14059,7 @@
             const linksHtml = meta.linkedWikiPages
               .map(
                 (p) =>
-                  `<a onclick="openPage('${esc(p.title)}')">${esc(p.title)}</a>`,
+                  `<a onclick="openPage(this.dataset.title)" data-title="${esc(p.title)}">${esc(p.title)}</a>`,
               )
               .join("");
             document.getElementById("page-backlinks").innerHTML =
@@ -14097,13 +14196,13 @@
                   wikiCount > 0
                     ? `<span class="date-file-wiki-badge">${wikiCount} wiki page${wikiCount !== 1 ? "s" : ""}</span>`
                     : `<span class="date-file-wiki-badge date-file-wiki-none">not ingested</span>`;
-                html += `<div class="date-file-row" onclick="viewRawFile('${esc(f.path)}')">
+                html += `<div class="date-file-row" onclick="viewRawFile(this.dataset.path)" data-path="${esc(f.path)}">
                   <div class="date-file-time">${fmtTime(f.mtime)}</div>
                   <div class="date-file-dot" style="background:${color}"></div>
                   <div class="date-file-info">
                     <div class="date-file-name">${esc(fname)}</div>
                     <div class="date-file-meta">
-                      <span class="date-file-ext-badge" style="color:${color}">${ext.toUpperCase() || "FILE"}</span>
+                      <span class="date-file-ext-badge" style="color:${color}">${esc(ext.toUpperCase()) || "FILE"}</span>
                       <span class="date-file-size">${fmtSize(f.size)}</span>
                       ${wikiHtml}
                     </div>
@@ -14573,7 +14672,7 @@
 
         for (const item of items) {
           if (item.sep) {
-            menu.innerHTML += '<div class="ctx-menu-sep"></div>';
+            menu.insertAdjacentHTML("beforeend", '<div class="ctx-menu-sep"></div>');
             continue;
           }
           const el = document.createElement("div");
@@ -15004,16 +15103,16 @@
         const vs = fm.validation_status || "unreviewed";
         const validatedAt = fm.validated_at ? ` · ${fm.validated_at}` : "";
         el.innerHTML = `
-        <button class="validation-btn${vs === "verified" ? " active-verified" : ""}" onclick="setPageValidation('${esc(title)}','verified')">
+        <button class="validation-btn${vs === "verified" ? " active-verified" : ""}" onclick="setPageValidation(this.dataset.title,'verified')" data-title="${esc(title)}">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg> Verified
         </button>
-        <button class="validation-btn${vs === "outdated" ? " active-outdated" : ""}" onclick="setPageValidation('${esc(title)}','outdated')">
+        <button class="validation-btn${vs === "outdated" ? " active-outdated" : ""}" onclick="setPageValidation(this.dataset.title,'outdated')" data-title="${esc(title)}">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg> Outdated
         </button>
-        <button class="validation-btn${vs === "wrong" ? " active-wrong" : ""}" onclick="setPageValidation('${esc(title)}','wrong')">
+        <button class="validation-btn${vs === "wrong" ? " active-wrong" : ""}" onclick="setPageValidation(this.dataset.title,'wrong')" data-title="${esc(title)}">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg> Wrong
         </button>
-        ${vs !== "unreviewed" ? `<span class="validation-status-label">${vs}${validatedAt}</span>` : ""}`;
+        ${vs !== "unreviewed" ? `<span class="validation-status-label">${esc(vs + validatedAt)}</span>` : ""}`;
         el.style.display = "flex";
       }
 
@@ -15181,7 +15280,7 @@
           <option value="list">List</option>
         </select>
         <input type="text" placeholder="Value" class="prop-val-input" style="width:120px"/>
-        <button onclick="submitAddProperty(this.parentNode,'${esc(title)}')">Add</button>
+        <button onclick="submitAddProperty(this.parentNode,this.dataset.title)" data-title="${esc(title)}">Add</button>
       `;
         el.after(form);
         form.querySelector(".prop-name-input").focus();
@@ -15727,7 +15826,6 @@
               webhook: "var(--purple)",
               observer: "var(--orange)",
             };
-            const msgEsc = esc(entry.message).replace(/'/g, "\\'");
             html += `<div class="commit-item" onclick="toggleCommitFiles('${commitId}')">
             <div class="commit-dot" style="background:${dotColors[actor] || "var(--accent)"}"></div>
             <div style="flex:1;min-width:0">
@@ -15738,11 +15836,11 @@
                 ${commitTypeBadge}
                 <span class="commit-msg">${esc(displayMsg)}</span>
               </div>
-              <div class="commit-meta">${entry.author} · <span title="${esc(dateTitle)}">${esc(dateStr)}</span>${filesCount ? ` · ${filesCount} files` : ""}</div>
+              <div class="commit-meta">${esc(entry.author)} · <span title="${esc(dateTitle)}">${esc(dateStr)}</span>${filesCount ? ` · ${filesCount} files` : ""}</div>
               <div class="commit-files" id="${commitId}">
                 ${(entry.filesChanged || []).map((f) => `<div style="padding:2px 0;font-family:var(--font-mono)">${esc(f)}</div>`).join("")}
                 <div style="margin-top:8px;display:flex;gap:6px">
-                  <button class="btn-sm" onclick="event.stopPropagation();openDiffModal('${entry.hash}','${entry.hashShort}','${msgEsc}')">View Diff</button>
+                  <button class="btn-sm" onclick="event.stopPropagation();openDiffModal('${entry.hash}','${entry.hashShort}',this.dataset.message)" data-message="${esc(entry.message)}">View Diff</button>
                   <button class="btn-sm" onclick="event.stopPropagation();restoreToCommit('${entry.hash}','${entry.hashShort}')">Restore</button>
                 </div>
               </div>
@@ -15751,7 +15849,7 @@
           }
           timeline.innerHTML = html;
         } catch (err) {
-          timeline.innerHTML = `<p style="color:var(--text-muted);padding:20px">Failed to load git history: ${err.message || err}</p>`;
+          timeline.innerHTML = `<p style="color:var(--text-muted);padding:20px">Failed to load git history: ${esc(err.message || err)}</p>`;
         }
       }
 
@@ -15867,7 +15965,7 @@
           let html = '<div class="git-dropdown-header">Branches</div>';
           for (const b of branches) {
             const isCurrent = b === current;
-            html += `<div class="git-dropdown-item${isCurrent ? " current" : ""}" onclick="switchBranch('${esc(b)}')">
+            html += `<div class="git-dropdown-item${isCurrent ? " current" : ""}" onclick="switchBranch(this.dataset.branch)" data-branch="${esc(b)}">
             <span class="check">${isCurrent ? "✓" : ""}</span>
             <span>${esc(b)}</span>
           </div>`;
@@ -16462,7 +16560,7 @@
             const hubBadge = isGodNode(d.id)
               ? '<span style="display:inline-block;font-size:10px;padding:1px 6px;border-radius:3px;background:var(--accent-dim);color:var(--accent);font-weight:500;margin-left:6px">Hub</span>'
               : "";
-            tooltip.innerHTML = `<div class="tt-title">${esc(d.title)}${hubBadge}</div><div class="tt-meta">${d.wordCount} words · ${d.category} · ${isGodNode(d.id) ? "Hub · " : ""}${deg} inbound links</div>`;
+            tooltip.innerHTML = `<div class="tt-title">${esc(d.title)}${hubBadge}</div><div class="tt-meta">${d.wordCount} words · ${esc(d.category)} · ${isGodNode(d.id) ? "Hub · " : ""}${deg} inbound links</div>`;
           })
           .on("mousemove", (e) => {
             tooltip.style.left = e.offsetX + 12 + "px";
@@ -16690,13 +16788,13 @@
           const nodeXml = data.nodes
             .map(
               (n) =>
-                `  <node id="${n.id}"><data key="title">${n.title}</data><data key="category">${n.category}</data><data key="words">${n.wordCount}</data></node>`,
+                `  <node id="${esc(n.id)}"><data key="title">${esc(n.title)}</data><data key="category">${esc(n.category)}</data><data key="words">${n.wordCount}</data></node>`,
             )
             .join("\n");
           const edgeXml = data.links
             .map(
               (l, i) =>
-                `  <edge id="e${i}" source="${typeof l.source === "object" ? l.source.id : l.source}" target="${typeof l.target === "object" ? l.target.id : l.target}"/>`,
+                `  <edge id="e${i}" source="${esc(typeof l.source === "object" ? l.source.id : l.source)}" target="${esc(typeof l.target === "object" ? l.target.id : l.target)}"/>`,
             )
             .join("\n");
           content = `<?xml version="1.0"?>\n<graphml xmlns="http://graphml.graphdrawing.org/graphml">\n<graph edgedefault="directed">\n${nodeXml}\n${edgeXml}\n</graph>\n</graphml>`;
@@ -16790,7 +16888,7 @@
                   <div class="settings-group" style="margin-bottom:0;flex:1">
                     <input class="settings-input" id="${id}-apikey" type="password" value="" placeholder="${company==="anthropic"?"sk-ant-...":company==="openai"?"sk-...":company==="google"?"AIza...":"(not required for Ollama)"}" />
                   </div>
-                  <button class="settings-btn" onclick="testProviderKey('${id}','${company}')">Test</button>
+                  <button class="settings-btn" onclick="testProviderKey('${id}',this.dataset.company)" data-company="${esc(company)}">Test</button>
                 </div>
                 <span class="settings-status" id="${id}-status"></span>
               </div>
@@ -17028,7 +17126,7 @@
               <div id="auto-webhook-url-row" style="display:none;margin-bottom:14px">
                 <label class="settings-label">Webhook URL</label>
                 <div style="display:flex;gap:6px;align-items:center;margin-top:4px">
-                  <code class="auto-webhook-url" id="auto-webhook-url">http://localhost:3456/api/webhook/ingest</code>
+                  <code class="auto-webhook-url" id="auto-webhook-url">Loading…</code>
                   <button class="settings-btn" onclick="copyWebhookUrl()" title="Copy webhook URL">
                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                     Copy
@@ -17274,7 +17372,7 @@
               : report.contradictions
                 ? report.contradictions.length
                 : 0;
-          summaryEl.innerHTML = `Latest <span style="color:var(--text-secondary)">${esc(report.date || "")}</span> — avg score <strong>${avg}/${maxS}</strong>, ${orphans} orphans, ${gaps} gaps, <strong style="color:var(--amber)">${cx}</strong> contradiction flags`;
+          summaryEl.innerHTML = `Latest <span style="color:var(--text-secondary)">${esc(report.date || "")}</span> — avg score <strong>${esc(avg)}/${esc(maxS)}</strong>, ${esc(orphans)} orphans, ${esc(gaps)} gaps, <strong style="color:var(--amber)">${esc(cx)}</strong> contradiction flags`;
           renderContradictionRows(report.contradictions || []);
         } catch (e) {
           summaryEl.textContent = "Could not load observer reports.";
@@ -17323,8 +17421,10 @@
           if (el("auto-webhook-count") && webhook.count != null)
             el("auto-webhook-count").textContent = webhook.count;
 
-          // Show/hide webhook URL
+          // Show/hide webhook URL. It holds the key that the server asks for
           toggleWebhookUrl(!!webhook.enabled);
+          const hook = await api("/api/auth/webhook-url").catch(() => ({}));
+          if (el("auto-webhook-url") && hook.url) el("auto-webhook-url").textContent = hook.url;
 
           // Render sources list
           autoSources = sourcing.sources || [];
@@ -17376,9 +17476,7 @@
       }
 
       function copyWebhookUrl() {
-        const url =
-          document.getElementById("auto-webhook-url")?.textContent ||
-          "http://localhost:3456/api/webhook/ingest";
+        const url = document.getElementById("auto-webhook-url").textContent;
         navigator.clipboard
           .writeText(url)
           .then(() => showToast("✓ Webhook URL copied"));
@@ -17594,9 +17692,9 @@
           '<span style="color:' +
           barColor +
           ';font-weight:600">' +
-          result.averageScore +
+          esc(result.averageScore) +
           "/" +
-          result.maxScore +
+          esc(result.maxScore) +
           " (" +
           pct +
           "%)</span></div>" +
@@ -17609,16 +17707,16 @@
         html +=
           '<div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">' +
           '<span style="font-size:11px;padding:3px 7px;background:var(--bg-surface);border-radius:var(--radius-sm);border:1px solid var(--border)">📊 ' +
-          result.totalPages +
+          esc(result.totalPages) +
           " pages</span>" +
           '<span style="font-size:11px;padding:3px 7px;background:var(--bg-surface);border-radius:var(--radius-sm);border:1px solid var(--border)">🔗 ' +
-          result.orphanCount +
+          esc(result.orphanCount) +
           " orphans</span>" +
           '<span style="font-size:11px;padding:3px 7px;background:var(--bg-surface);border-radius:var(--radius-sm);border:1px solid var(--border)">🕳️ ' +
-          result.gapCount +
+          esc(result.gapCount) +
           " gaps</span>" +
           '<span style="font-size:11px;padding:3px 7px;background:var(--bg-surface);border-radius:var(--radius-sm);border:1px solid var(--border)">⚡ ' +
-          result.contradictionCount +
+          esc(result.contradictionCount) +
           " contradictions</span></div>";
         if (result.improvements && result.improvements.length > 0) {
           html +=
@@ -17638,9 +17736,9 @@
               " <strong>" +
               esc(imp.title) +
               '</strong> <span style="color:var(--text-muted)">(' +
-              sc +
+              esc(sc) +
               "/" +
-              result.maxScore +
+              esc(result.maxScore) +
               ")</span>" +
               '<div style="color:var(--text-dim);margin-top:2px;font-size:10px">' +
               esc(imp.action) +
@@ -17658,9 +17756,9 @@
               esc(p.title) +
               "</span>" +
               '<span style="color:var(--amber);font-weight:500">' +
-              p.score +
+              esc(p.score) +
               "/" +
-              p.maxScore +
+              esc(p.maxScore) +
               "</span></div>";
           }
           html += "</div>";
@@ -17672,7 +17770,7 @@
             html +=
               '<div style="font-size:11px;padding:2px 0;color:var(--text-dim)">' +
               '<span style="color:var(--amber);font-weight:500">' +
-              iss.count +
+              esc(iss.count) +
               "×</span> " +
               esc(iss.issue) +
               "</div>";
@@ -17732,7 +17830,7 @@
               ? `<button class="pipe-step-edit" onclick="editPipeStep(${i})" title="Edit step">✎</button>`
               : "";
             const delBtn = isCustom
-              ? `<button class="pipe-step-del" onclick="deletePipeStep('${esc(s.id)}')" title="Remove step">×</button>`
+              ? `<button class="pipe-step-del" onclick="deletePipeStep(this.closest('.pipe-step-row').dataset.id)" title="Remove step">×</button>`
               : "";
             return `<div class="pipe-step-row${disabledClass}" draggable="${isCustom}" data-idx="${i}" data-id="${esc(s.id)}"
           ondragstart="pipeDragStart(event,${i})" ondragover="pipeDragOver(event,${i})" ondragleave="pipeDragLeave(event)"
@@ -17751,7 +17849,7 @@
             ${editBtn}
             ${delBtn}
             <label class="auto-toggle" title="${isDisabled ? "Enable" : "Disable"} step">
-              <input type="checkbox" ${checkedAttr} onchange="togglePipeStep('${esc(s.id)}',this.checked)">
+              <input type="checkbox" ${checkedAttr} onchange="togglePipeStep(this.closest('.pipe-step-row').dataset.id,this.checked)">
               <span class="auto-toggle-track"></span>
             </label>
           </div>
@@ -18053,7 +18151,7 @@
               esc(info.value.substring(0, 80)) +
               (info.value.length > 80 ? "\u2026" : "");
             const resetBtn = !isDefault
-              ? `<button class="pipe-step-del" onclick="resetPrompt('${esc(step)}')" title="Restore default">\u21ba</button>`
+              ? `<button class="pipe-step-del" onclick="resetPrompt(this.closest('.pipe-step-row').dataset.step)" title="Restore default">\u21ba</button>`
               : "";
             return `<div class="pipe-step-row" data-step="${esc(step)}">
               <span class="pipe-step-icon">\ud83d\udcac</span>
@@ -18062,7 +18160,7 @@
                 <div class="pipe-step-meta">${badge}<span title="${esc(info.value)}" style="cursor:help;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${preview}</span></div>
               </div>
               <div class="pipe-step-actions">
-                <button class="pipe-step-edit" onclick="openPromptModal('${esc(step)}')" title="Customize prompt">\u270e Customize</button>
+                <button class="pipe-step-edit" onclick="openPromptModal(this.closest('.pipe-step-row').dataset.step)" title="Customize prompt">\u270e Customize</button>
                 ${resetBtn}
               </div>
             </div>`;
@@ -18076,7 +18174,7 @@
         const info = _promptOverrideData[step];
         if (!info) return;
         const resetBtn = !info.isDefault
-          ? `<button class="settings-btn" style="margin-left:auto;color:var(--text-muted)" onclick="resetPrompt('${esc(step)}');closePromptModal()">\u21ba Restore default</button>`
+          ? `<button class="settings-btn" style="margin-left:auto;color:var(--text-muted)" onclick="resetPrompt(this.dataset.step);closePromptModal()" data-step="${esc(step)}">\u21ba Restore default</button>`
           : "";
         modal.style.display = "flex";
         modal.innerHTML = `
@@ -18096,7 +18194,7 @@
             </div>
           </div>
           <div style="display:flex;gap:8px;margin-top:4px;align-items:center">
-            <button class="settings-btn settings-btn-primary" onclick="savePromptOverride('${esc(step)}')">Save</button>
+            <button class="settings-btn settings-btn-primary" onclick="savePromptOverride(this.dataset.step)" data-step="${esc(step)}">Save</button>
             <button class="settings-btn" onclick="closePromptModal()">Cancel</button>
             ${resetBtn}
           </div>
@@ -18206,32 +18304,32 @@
               const lastSync = c.lastSyncAt
                 ? `Last sync: ${formatTimeAgo(c.lastSyncAt)}`
                 : "Never synced";
-              return `<div class="conn-card" id="conn-${c.id}">
+              return `<div class="conn-card" id="conn-${esc(c.id)}">
             <div class="conn-card-header">
               <span class="conn-icon">${typeIcon}</span>
               <div class="conn-info">
                 <div class="conn-name">${esc(c.name)}</div>
                 <div class="conn-path" title="${esc(c.path)}">${esc(c.path)}</div>
                 <div class="conn-meta">
-                  <span style="color:${statusColor}">● ${c.status}</span>
-                  ${c.totalFiles ? `· ${c.totalFiles} files` : ""}
+                  <span style="color:${statusColor}">● ${esc(c.status)}</span>
+                  ${c.totalFiles ? `· ${esc(c.totalFiles)} files` : ""}
                   · ${lastSync}
                   ${c.autoSync ? '· <span style="color:var(--accent)">Auto-watch ✓</span>' : ""}
                 </div>
                 ${c.errorMessage ? `<div class="conn-error">${esc(c.errorMessage)}</div>` : ""}
               </div>
               <div class="conn-actions">
-                <button class="btn-sm" onclick="syncConnector('${c.id}')" title="Sync now">⟳ Sync</button>
-                <button class="btn-sm" onclick="previewConnector('${c.id}')" title="Preview files">Preview</button>
-                <button class="btn-sm btn-danger" onclick="removeConnector('${c.id}')" title="Remove">✕</button>
+                <button class="btn-sm" onclick="syncConnector(this.dataset.id)" data-id="${esc(c.id)}" title="Sync now">⟳ Sync</button>
+                <button class="btn-sm" onclick="previewConnector(this.dataset.id)" data-id="${esc(c.id)}" title="Preview files">Preview</button>
+                <button class="btn-sm btn-danger" onclick="removeConnector(this.dataset.id)" data-id="${esc(c.id)}" title="Remove">✕</button>
               </div>
             </div>
-            <div id="conn-preview-${c.id}" class="conn-preview" style="display:none"></div>
+            <div id="conn-preview-${esc(c.id)}" class="conn-preview" style="display:none"></div>
           </div>`;
             })
             .join("");
         } catch (e) {
-          list.innerHTML = `<div style="color:var(--red);font-size:13px">Failed to load connectors: ${String(e)}</div>`;
+          list.innerHTML = `<div style="color:var(--red);font-size:13px">Failed to load connectors: ${esc(e)}</div>`;
         }
       }
 
@@ -18407,11 +18505,11 @@
             .slice(0, 6)
             .map(
               ([e, n]) =>
-                `<span class="conn-ext-badge">.${e} <strong>${n}</strong></span>`,
+                `<span class="conn-ext-badge">.${esc(e)} <strong>${n}</strong></span>`,
             )
             .join("");
           preview.innerHTML = `<div class="conn-preview-inner">
-          <div style="font-size:12px;color:var(--text-muted);margin-bottom:8px">Found ${total} ingestible files ${total > 200 ? "(showing first 200)" : ""}:</div>
+          <div style="font-size:12px;color:var(--text-muted);margin-bottom:8px">Found ${esc(total)} ingestible files ${total > 200 ? "(showing first 200)" : ""}:</div>
           <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:12px">${extSummary}</div>
           <div class="conn-file-list">${files
             .slice(0, 30)
@@ -18422,10 +18520,10 @@
             .join("")}
           ${files.length > 30 ? `<div style="color:var(--text-muted);font-size:11px;padding:4px 0">…and ${files.length - 30} more</div>` : ""}
           </div>
-          <button class="settings-btn settings-btn-primary" style="margin-top:8px" onclick="syncConnector('${id}')">⟳ Ingest All Files Now</button>
+          <button class="settings-btn settings-btn-primary" style="margin-top:8px" onclick="syncConnector(this.dataset.id)" data-id="${esc(id)}">⟳ Ingest All Files Now</button>
         </div>`;
         } catch (e) {
-          preview.innerHTML = `<div style="color:var(--red);font-size:12px">Failed: ${String(e)}</div>`;
+          preview.innerHTML = `<div style="color:var(--red);font-size:12px">Failed: ${esc(e)}</div>`;
         }
       }
 
@@ -18657,7 +18755,7 @@
         document.getElementById("home-recent").innerHTML = recent
           .map(
             (p) =>
-              `<div class="recent-item" onclick="openPage('${esc(p.title)}')">
+              `<div class="recent-item" onclick="openPage(this.dataset.title)" data-title="${esc(p.title)}">
           <span class="recent-item-icon">◇</span>
           <span class="recent-item-title">${esc(p.title)}</span>
           <span class="category-badge ${catClass(p.category)}">${esc(p.category)}</span>
@@ -18677,7 +18775,7 @@
             bkList.innerHTML = bkTitles
               .map(
                 (t) =>
-                  `<div class="recent-item" onclick="openPage('${esc(t)}')">
+                  `<div class="recent-item" onclick="openPage(this.dataset.title)" data-title="${esc(t)}">
               <span style="color:var(--accent);margin-right:4px;flex-shrink:0">★</span>
               <span class="recent-item-title">${esc(t)}</span>
             </div>`,
@@ -18708,7 +18806,7 @@
             ${godNodes
               .map(
                 (n) => `
-            <div class="recent-item" onclick="openPage('${esc(n.title)}')">
+            <div class="recent-item" onclick="openPage(this.dataset.title)" data-title="${esc(n.title)}">
               <span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--accent);flex-shrink:0"></span>
               <span class="recent-item-title">${esc(n.title)}</span>
               <span class="category-badge ${catClass(n.category)}">${esc(n.category)}</span>
@@ -19013,7 +19111,7 @@
               : "";
             const matchIcon = r.matchType === "content" ? "📝" : "◇";
             return `<div class="search-result${i === state.searchIndex ? " selected" : ""}"
-              onclick="closeSearch();openPage('${esc(r.title)}')"
+              onclick="closeSearch();openPage(this.dataset.title)" data-title="${esc(r.title)}"
               onmouseenter="state.searchIndex=${i};renderSearchResults()">
           <span class="search-result-icon">${matchIcon}</span>
           <div style="flex:1;min-width:0">
@@ -19526,12 +19624,12 @@
         function injectCitations(html, sources) {
           if (!sources.length) return html;
           // Replace [N] patterns with pill elements
-          return html.replace(/\[(\d+)\]/g, (match, num) => {
+          return replaceInText(html, /\[(\d+)\]/g, (match, num) => {
             const idx = parseInt(num, 10) - 1;
             const src = sources[idx];
             if (!src) return match;
             const tip = esc(src);
-            return `<span class="cite-pill" onclick="openPage('${tip}')" title="${tip}">${num}<span class="cite-pill-tooltip">Source: ${tip}<br><span style="color:var(--text-muted);font-size:10px">Click to open page</span></span></span>`;
+            return `<span class="cite-pill" onclick="openPage(this.dataset.title)" data-title="${tip}" title="${tip}">${num}<span class="cite-pill-tooltip">Source: ${tip}<br><span style="color:var(--text-muted);font-size:10px">Click to open page</span></span></span>`;
           });
         }
 
@@ -19606,9 +19704,9 @@
                 if (evt.isAuthError) {
                   errHtml += `Add your API key in <span class="err-retry" onclick="openViewTab('settings');renderSettingsSection('models')">Settings → AI Models</span>`;
                 } else if (evt.isRateLimit) {
-                  errHtml += `Rate limited. <span class="err-retry" onclick="submitQuery('${esc(q)}')">Retry</span> or try a different model.`;
+                  errHtml += `Rate limited. <span class="err-retry" onclick="submitQuery(this.dataset.question)" data-question="${esc(q)}">Retry</span> or try a different model.`;
                 } else {
-                  errHtml += `<span class="err-retry" onclick="submitQuery('${esc(q)}')">Retry</span> or try a different model.`;
+                  errHtml += `<span class="err-retry" onclick="submitQuery(this.dataset.question)" data-question="${esc(q)}">Retry</span> or try a different model.`;
                 }
                 errHtml += `</div></div>`;
                 streamBody.innerHTML = errHtml;
@@ -19640,7 +19738,7 @@
             rail.className = "query-sources-rail";
             rail.innerHTML = `<div style="font-size:10px;color:var(--text-muted);font-weight:600;text-transform:uppercase;letter-spacing:0.3px;width:100%;margin-bottom:4px">Sources</div>` +
               sourcesFromStream.map((s, i) =>
-                `<span class="query-source-chip" onclick="openPage('${esc(s)}')" title="${esc(s)}"><span class="chip-num">[${i+1}]</span>${esc(s)}</span>`
+                `<span class="query-source-chip" onclick="openPage(this.dataset.title)" data-title="${esc(s)}" title="${esc(s)}"><span class="chip-num">[${i+1}]</span>${esc(s)}</span>`
               ).join("");
             streamBody.after(rail);
           }
@@ -19652,7 +19750,7 @@
             fuEl.className = "query-followups";
             fuEl.innerHTML = `<div class="query-followup-label">Ask a follow-up</div>` +
               followups.map(f =>
-                `<button class="query-followup-btn" onclick="submitQuery('${esc(f)}')">${esc(f)}</button>`
+                `<button class="query-followup-btn" onclick="submitQuery(this.dataset.question)" data-question="${esc(f)}">${esc(f)}</button>`
               ).join("");
             streamBody.parentElement.appendChild(fuEl);
           }
@@ -19661,9 +19759,12 @@
           const actionsEl = document.createElement("div");
           actionsEl.className = "query-actions";
           actionsEl.innerHTML =
-            `<button class="query-action-btn" id="qa-copy" onclick="queryActionCopy(this,'${esc(rawAnswer.replace(/'/g,"\\'"))}')">Copy</button>` +
-            `<button class="query-action-btn" onclick="queryActionSavePage('${esc(q.replace(/'/g,"\\'"))}','${esc(rawAnswer.replace(/'/g,"\\'"))}')">Save as page</button>` +
+            `<button class="query-action-btn" id="qa-copy">Copy</button>` +
+            `<button class="query-action-btn">Save as page</button>` +
             `<button class="query-action-btn" onclick="submitQuery('Please expand and improve the previous answer with more detail and examples.')">Refine</button>`;
+          const [copyBtn, saveBtn] = actionsEl.children;
+          copyBtn.onclick = () => queryActionCopy(copyBtn, rawAnswer);
+          saveBtn.onclick = () => queryActionSavePage(q, rawAnswer);
           streamBody.parentElement.appendChild(actionsEl);
 
         } catch (err) {
@@ -19710,18 +19811,19 @@
       async function queryActionSavePage(question, answer) {
         try {
           const title = question.length > 60 ? question.substring(0, 60) + "..." : question;
-          const content = `# ${title}\n\n> *Synthesized answer*\n\n${answer}`;
+          const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "answer-" + Date.now();
+          const content = `---\ntitle: ${JSON.stringify(title)}\ntype: synthesis\n---\n\n# ${title}\n\n> *Synthesized answer*\n\n${answer}`;
           const res = await fetch("/api/pages", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ title, content }),
+            body: JSON.stringify({ title, slug, content }),
           });
           const data = await res.json().catch(() => ({}));
-          if (data.slug) {
+          if (res.ok) {
             _queryFlash(`✓ Saved as "${title}"`);
             loadTree();
           } else {
-            _queryFlash("Couldn't save page");
+            _queryFlash("Couldn't save page: " + (data.error || res.status));
           }
         } catch { _queryFlash("Save failed"); }
       }
@@ -19860,7 +19962,7 @@
               <span class="tree-label" style="font-size:12px;font-weight:500">${esc(c.name)}</span>
               ${dot}
             </div>
-            <div style="font-size:10px;color:var(--text-muted);padding-left:20px">synced ${lastSync} · ${c.totalFiles || 0} files</div>
+            <div style="font-size:10px;color:var(--text-muted);padding-left:20px">synced ${lastSync} · ${esc(c.totalFiles || 0)} files</div>
           </div>`;
             })
             .join("");
@@ -20240,7 +20342,7 @@
             const pageWord = n === 1 ? "page" : "pages";
             const pages = completeEv.pagesCreated || [];
             const pageLinksHtml = Array.isArray(pages) && pages.length > 0
-              ? `<div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin-top:10px">${pages.map(p => `<a href="#" onclick="openPage('${p.replace(/'/g,"\'")}');return false;" style="font-size:12px;color:var(--accent);text-decoration:none;background:var(--bg-surface);border:1px solid var(--border);border-radius:6px;padding:3px 10px;display:inline-block">📄 ${esc(p)}</a>`).join('')}</div>`
+              ? `<div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin-top:10px">${pages.map(p => `<a href="#" onclick="openPage(this.dataset.title);return false;" data-title="${esc(p)}" style="font-size:12px;color:var(--accent);text-decoration:none;background:var(--bg-surface);border:1px solid var(--border);border-radius:6px;padding:3px 10px;display:inline-block">📄 ${esc(p)}</a>`).join('')}</div>`
               : '';
             const summaryHtml =
               n != null
@@ -20327,15 +20429,15 @@
               if (run.result) {
                 metricsHtml = `<div style="display:flex;gap:16px;margin-top:8px;padding-top:8px;border-top:1px solid var(--border-subtle)">
               <div style="text-align:center">
-                <div style="font-size:16px;font-weight:600;color:var(--green)">${run.result.pagesCreated}</div>
+                <div style="font-size:16px;font-weight:600;color:var(--green)">${esc(run.result.pagesCreated)}</div>
                 <div style="font-size:10px;color:var(--text-muted)">pages</div>
               </div>
               <div style="text-align:center">
-                <div style="font-size:16px;font-weight:600;color:var(--accent)">${run.result.linksAdded}</div>
+                <div style="font-size:16px;font-weight:600;color:var(--accent)">${esc(run.result.linksAdded)}</div>
                 <div style="font-size:10px;color:var(--text-muted)">links</div>
               </div>
               <div style="flex:1"></div>
-              ${run.hasSummary || run.hasLLMTrace ? `<button class="btn-sm" onclick="showRunDetail('${run.id}')" style="align-self:center">What the AI Did</button>` : ""}
+              ${run.hasSummary || run.hasLLMTrace ? `<button class="btn-sm" onclick="showRunDetail(this.dataset.id)" data-id="${esc(run.id)}" style="align-self:center">What the AI Did</button>` : ""}
             </div>`;
               }
 
@@ -20350,9 +20452,9 @@
                 : srcName;
               const runPages = (run.result?.pages || []);
               const pageLinksHtml = runPages.length
-                ? `<div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:8px">${runPages.slice(0,5).map(p => `<a href="#" onclick="openPage('${p.replace(/'/g,"\'")}');return false;" style="font-size:11px;color:var(--accent);text-decoration:none;background:var(--bg-surface);border:1px solid var(--border);border-radius:5px;padding:2px 8px">📄 ${esc(p)}</a>`).join("")}${runPages.length > 5 ? `<span style="font-size:11px;color:var(--text-muted)">+${runPages.length-5} more</span>` : ""}</div>`
+                ? `<div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:8px">${runPages.slice(0,5).map(p => `<a href="#" onclick="openPage(this.dataset.title);return false;" data-title="${esc(p)}" style="font-size:11px;color:var(--accent);text-decoration:none;background:var(--bg-surface);border:1px solid var(--border);border-radius:5px;padding:2px 8px">📄 ${esc(p)}</a>`).join("")}${runPages.length > 5 ? `<span style="font-size:11px;color:var(--text-muted)">+${runPages.length-5} more</span>` : ""}</div>`
                 : "";
-              return `<div class="pipe-run-item" style="animation:pipeSlideIn .3s ease ${idx * 0.05}s both;cursor:pointer" onclick="showRunDetail('${run.id}')">
+              return `<div class="pipe-run-item" style="animation:pipeSlideIn .3s ease ${idx * 0.05}s both;cursor:pointer" onclick="showRunDetail(this.dataset.id)" data-id="${esc(run.id)}">
             <div style="display:flex;align-items:center;gap:12px">
               <div style="font-size:24px;flex-shrink:0;width:36px;height:36px;display:flex;align-items:center;justify-content:center;background:var(--bg-surface);border-radius:8px">${icon}</div>
               <div style="flex:1;min-width:0">
@@ -20369,7 +20471,7 @@
             </div>
             ${pageLinksHtml}
             ${metricsHtml}
-            <div id="run-detail-${run.id}" class="run-detail" style="display:none"></div>
+            <div id="run-detail-${esc(run.id)}" class="run-detail" style="display:none"></div>
           </div>`;
             })
             .join("");
@@ -20834,7 +20936,7 @@
             );
             return;
           }
-          if (data.url) {
+          if (webUrl(data.url)) {
             const popup = window.open(
               data.url,
               "_blank",
@@ -20886,6 +20988,7 @@
       // Listen for OAuth completion postMessage from callback popup
       window.addEventListener("message", function (event) {
         if (
+          event.origin === location.origin &&
           event.data &&
           event.data.type === "wikimem-oauth-connected" &&
           event.data.provider
@@ -20950,7 +21053,7 @@
           if (data.error) {
             content.innerHTML =
               '<div style="color:var(--red);font-size:12px">' +
-              (data.message || data.error) +
+              esc(data.message || data.error) +
               "</div>";
             return;
           }
@@ -20958,12 +21061,12 @@
           // Show device code
           content.innerHTML = `<div style="text-align:left">
           <div style="font-size:12px;color:var(--text-secondary);margin-bottom:12px">
-            1. Go to <a href="${data.verification_uri}" target="_blank" style="color:var(--accent)">${data.verification_uri}</a><br/>
+            1. Go to <a href="${esc(webUrl(data.verification_uri))}" target="_blank" style="color:var(--accent)">${esc(data.verification_uri)}</a><br/>
             2. Enter this code:
           </div>
-          <div style="font-size:28px;font-weight:700;letter-spacing:4px;text-align:center;padding:12px;background:var(--bg-secondary);border-radius:8px;color:var(--text-bright);font-family:monospace;margin-bottom:8px">${data.user_code}</div>
+          <div style="font-size:28px;font-weight:700;letter-spacing:4px;text-align:center;padding:12px;background:var(--bg-secondary);border-radius:8px;color:var(--text-bright);font-family:monospace;margin-bottom:8px">${esc(data.user_code)}</div>
           <div style="text-align:center;margin-bottom:12px">
-            <button class="settings-btn" onclick="navigator.clipboard.writeText('${data.user_code}');this.textContent='Copied!';setTimeout(()=>this.textContent='Copy Code',1500)" style="font-size:11px;padding:4px 12px">Copy Code</button>
+            <button class="settings-btn" data-code="${esc(data.user_code)}" onclick="navigator.clipboard.writeText(this.dataset.code);this.textContent='Copied!';setTimeout(()=>this.textContent='Copy Code',1500)" style="font-size:11px;padding:4px 12px">Copy Code</button>
           </div>
           <div id="pipeline-device-status" style="text-align:center;font-size:12px;color:var(--text-muted)">
             <span class="device-flow-spinner" style="display:inline-block;width:12px;height:12px;border-width:2px;vertical-align:middle;margin-right:6px"></span>
@@ -20980,7 +21083,7 @@
           if (content)
             content.innerHTML =
               '<div style="color:var(--red);font-size:12px">Failed to start: ' +
-              (err.message || "unknown") +
+              esc(err.message || "unknown") +
               "</div>";
         }
       }
@@ -21438,12 +21541,12 @@
           if (btn) btn.style.display = "none";
           ui.innerHTML = `<div class="device-flow-box">
           <div class="device-flow-steps">
-            1. Go to <a href="${data.verification_uri}" target="_blank">${data.verification_uri}</a><br/>
+            1. Go to <a href="${esc(webUrl(data.verification_uri))}" target="_blank">${esc(data.verification_uri)}</a><br/>
             2. Enter this code:
           </div>
-          <div class="device-flow-code">${data.user_code}</div>
+          <div class="device-flow-code">${esc(data.user_code)}</div>
           <div style="margin-top:4px">
-            <button class="oauth-connect-btn secondary" style="flex:0;padding:5px 14px;font-size:11px" onclick="navigator.clipboard.writeText('${data.user_code}');this.textContent='Copied!';setTimeout(()=>this.textContent='Copy Code',1500)">Copy Code</button>
+            <button class="oauth-connect-btn secondary" data-code="${esc(data.user_code)}" style="flex:0;padding:5px 14px;font-size:11px" onclick="navigator.clipboard.writeText(this.dataset.code);this.textContent='Copied!';setTimeout(()=>this.textContent='Copy Code',1500)">Copy Code</button>
           </div>
           <div class="device-flow-status" id="gh-device-status">
             <span class="device-flow-spinner"></span>
@@ -21680,7 +21783,7 @@
               <div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:4px">${s.pagesCreated
                 .map(
                   (p) =>
-                    `<span style="font-size:11px;padding:3px 9px;border-radius:6px;background:var(--accent-dim);color:var(--accent);cursor:pointer" onclick="openPage('${esc(p)}')">${esc(p)}</span>`,
+                    `<span style="font-size:11px;padding:3px 9px;border-radius:6px;background:var(--accent-dim);color:var(--accent);cursor:pointer" onclick="openPage(this.dataset.title)" data-title="${esc(p)}">${esc(p)}</span>`,
                 )
                 .join("")}</div>
             </div>`;
@@ -21712,7 +21815,7 @@
                     : e.status === "error"
                       ? "var(--red)"
                       : "var(--text-muted)";
-                return `<span style="color:${color};font-size:10px;padding:2px 6px;background:var(--bg-surface);border-radius:4px" title="${esc(e.detail || "")}">${icon} ${e.step}</span>`;
+                return `<span style="color:${color};font-size:10px;padding:2px 6px;background:var(--bg-surface);border-radius:4px" title="${esc(e.detail || "")}">${icon} ${esc(e.step)}</span>`;
               })
               .join("")}</div>`;
           }
@@ -21721,7 +21824,7 @@
             const t = run.llmTrace;
             html += `<details style="margin-top:8px">
             <summary style="cursor:pointer;font-size:11px;color:var(--text-muted);padding:4px 0;user-select:none">
-              🔬 LLM Trace ${t.durationMs ? `· ${(t.durationMs / 1000).toFixed(1)}s` : ""} ${t.model ? `· ${t.model}` : ""}
+              🔬 LLM Trace ${t.durationMs ? `· ${(t.durationMs / 1000).toFixed(1)}s` : ""} ${t.model ? `· ${esc(t.model)}` : ""}
             </summary>
             <div style="background:var(--bg-surface);border-radius:6px;padding:10px;margin-top:6px">
               ${t.systemPrompt ? `<div style="margin-bottom:8px"><div style="font-size:10px;color:var(--text-muted);font-weight:600;margin-bottom:3px">System Prompt</div><pre style="font-size:11px;font-family:var(--font-mono);background:var(--bg);padding:8px;border-radius:4px;overflow-x:auto;white-space:pre-wrap;max-height:120px;overflow-y:auto;margin:0;color:var(--text-secondary)">${esc(t.systemPrompt)}</pre></div>` : ""}
@@ -22093,7 +22196,7 @@
             return;
           }
           host.innerHTML = filtered.map((s) => `
-            <div class="mcp-catalog-card" onclick="mcpPrefill(${JSON.stringify(s.url)})" title="Click to prefill the URL above">
+            <div class="mcp-catalog-card" onclick="mcpPrefill(this.dataset.url)" data-url="${mcpEscape(s.url)}" title="Click to prefill the URL above">
               <div class="mcp-catalog-card-name">
                 ${mcpEscape(s.name)}
                 ${s.badge ? `<span class="badge">${mcpEscape(s.badge)}</span>` : ""}
@@ -22148,6 +22251,7 @@
             throw new Error(errBody.error || `HTTP ${res.status}`);
           }
           const { authorizeUrl } = await res.json();
+          if (!webUrl(authorizeUrl)) throw new Error("The server sent no web address to sign in at");
           // Open popup centred on the screen for nice UX
           const w = 600, h = 800;
           const left = (screen.width - w) / 2;
@@ -22246,8 +22350,8 @@
                   <div style="font-size:10px;color:var(--text-muted);margin-top:4px">${mcpEscape(srv.scope || "")} · ${mcpEscape(expLabel)}</div>
                 </div>
                 <div class="mcp-connected-actions">
-                  <button class="mcp-btn-ghost" onclick="mcpLoadTools(${JSON.stringify(srv.mcp_url)})">Tools</button>
-                  <button class="mcp-btn-ghost danger" onclick="mcpDisconnect(${JSON.stringify(srv.mcp_url)})">Disconnect</button>
+                  <button class="mcp-btn-ghost" onclick="mcpLoadTools(this.dataset.url)" data-url="${mcpEscape(srv.mcp_url)}">Tools</button>
+                  <button class="mcp-btn-ghost danger" onclick="mcpDisconnect(this.dataset.url)" data-url="${mcpEscape(srv.mcp_url)}">Disconnect</button>
                 </div>
               </div>
               <div class="mcp-connected-tools" id="tools-${card.id}"></div>
@@ -22280,7 +22384,7 @@
           host.innerHTML = tools
             .map(
               (t) =>
-                `<span class="mcp-tool-chip" title="${mcpEscape(t.description || "")}" onclick='mcpOpenInvoke(${JSON.stringify(mcpUrl)}, ${JSON.stringify(t.name)}, ${JSON.stringify(t.inputSchema || {})})'>${mcpEscape(t.name)}</span>`,
+                `<span class="mcp-tool-chip" title="${mcpEscape(t.description || "")}" onclick="mcpOpenInvoke(this.dataset.url,this.dataset.tool,JSON.parse(this.dataset.schema))" data-url="${mcpEscape(mcpUrl)}" data-tool="${mcpEscape(t.name)}" data-schema="${mcpEscape(JSON.stringify(t.inputSchema || {}))}">${mcpEscape(t.name)}</span>`,
             )
             .join("");
         } catch (err) {
@@ -22303,7 +22407,7 @@
             <textarea id="mcp-invoke-args" spellcheck="false">${mcpEscape(JSON.stringify(suggested, null, 2))}</textarea>
             <div class="mcp-invoke-actions">
               <button class="mcp-btn-ghost" onclick="this.closest('.mcp-invoke-modal').remove()">Cancel</button>
-              <button class="mcp-btn-primary" onclick="mcpDoInvoke(this, ${JSON.stringify(mcpUrl)}, ${JSON.stringify(toolName)})">Invoke</button>
+              <button class="mcp-btn-primary" onclick="mcpDoInvoke(this,this.dataset.url,this.dataset.tool)" data-url="${mcpEscape(mcpUrl)}" data-tool="${mcpEscape(toolName)}">Invoke</button>
             </div>
             <div id="mcp-invoke-result" class="mcp-invoke-result" style="display:none"></div>
           </div>
@@ -22575,7 +22679,7 @@
 
             <div style="margin-bottom:12px">
               <div style="font-size:12px;color:var(--text-muted);margin-bottom:4px">Step 1 — Register an OAuth app</div>
-              <a href="${mcpEscape(registerUrl)}" target="_blank" rel="noopener" style="color:var(--accent,#4f9eff);text-decoration:none;font-weight:500">
+              <a href="${mcpEscape(webUrl(registerUrl))}" target="_blank" rel="noopener" style="color:var(--accent,#4f9eff);text-decoration:none;font-weight:500">
                 Open ${mcpEscape(providerName)} developer console ↗
               </a>
             </div>
@@ -22583,7 +22687,7 @@
             <div style="margin-bottom:12px">
               <div style="font-size:12px;color:var(--text-muted);margin-bottom:4px">Step 2 — Set redirect URI to</div>
               <code style="display:block;background:var(--bg-elevated,#1a1a26);border:1px solid var(--border,rgba(255,255,255,0.08));border-radius:6px;padding:8px 10px;font-family:var(--font-mono,monospace);font-size:12px;word-break:break-all">${mcpEscape(callbackUrl)}</code>
-              <button onclick="navigator.clipboard.writeText('${mcpEscape(callbackUrl)}'); showToast('Copied!');" style="margin-top:6px;background:none;border:1px solid var(--border);border-radius:6px;padding:4px 10px;font-size:11px;color:var(--text-muted);cursor:pointer">Copy</button>
+              <button onclick="navigator.clipboard.writeText(this.dataset.url); showToast('Copied!');" data-url="${mcpEscape(callbackUrl)}" style="margin-top:6px;background:none;border:1px solid var(--border);border-radius:6px;padding:4px 10px;font-size:11px;color:var(--text-muted);cursor:pointer">Copy</button>
             </div>
 
             <div style="margin-bottom:12px">
@@ -22663,7 +22767,7 @@
             return;
           }
           const data = await res.json();
-          if (data.authorizeUrl) {
+          if (webUrl(data.authorizeUrl)) {
             const popup = window.open(
               data.authorizeUrl,
               `mcp-auth-${connId}`,
@@ -22717,7 +22821,7 @@
         }
         modal.innerHTML = `<div style="background:var(--surface-raised,#1e1e2e);border:1px solid var(--border,rgba(255,255,255,0.08));border-radius:12px;padding:28px 28px 20px;width:100%;max-width:480px;box-shadow:0 20px 60px rgba(0,0,0,0.5);position:relative">
           <button onclick="document.getElementById('conn-generic-modal').remove()" style="position:absolute;top:12px;right:14px;background:none;border:none;color:var(--text-muted);font-size:20px;cursor:pointer;line-height:1">×</button>
-          <h3 style="margin:0 0 16px;font-size:16px;font-weight:600;color:var(--text-primary)">${title}</h3>
+          <h3 style="margin:0 0 16px;font-size:16px;font-weight:600;color:var(--text-primary)">${esc(title)}</h3>
           <div id="conn-modal-body">${bodyHtml}</div>
           <div style="margin-top:16px;display:flex;gap:8px;justify-content:flex-end">${footerHtml}</div>
         </div>`;
@@ -23043,7 +23147,6 @@
         const days=parseInt(val,10); if(isNaN(days)) return undefined;
         const d=new Date(); d.setDate(d.getDate()-days); return d.toISOString();
       }
-      function esc(s){if(!s)return"";return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");}
       let _rpState=null, _rpPreviewTimer=null;
       async function showResourcePicker(provider) {
         const cfg=RP_PROVIDER_CONFIG[provider];
@@ -23059,7 +23162,7 @@
       function _rpRender(){
         const s=_rpState; if(!s) return; const cfg=s.cfg; let fieldsHtml="";
         if(cfg.filters.includes("labels")&&cfg.labelOptions){const chips=cfg.labelOptions.map(function(l){const a=s.selectedLabels.includes(l.id)?" active":"";return'<span class="rp-chip'+a+'" onclick="_rpToggleLabel(\''+l.id+'\')">'+esc(l.name)+'</span>';}).join("");fieldsHtml+='<div class="rp-field"><div class="rp-label">Labels</div><div class="rp-chips">'+chips+'</div></div>';}
-        if(cfg.filters.includes("channels")){if(s.availableChannels.length){const chips=s.availableChannels.slice(0,12).map(function(ch){const a=s.selectedChannels.includes(ch.id)?" active":"";return'<span class="rp-chip'+a+'" onclick="_rpToggleChannel(\''+ch.id+'\')">#'+esc(ch.name)+'</span>';}).join("");fieldsHtml+='<div class="rp-field"><div class="rp-label">Channels</div><div class="rp-chips">'+chips+'</div></div>';}else{fieldsHtml+='<div class="rp-field"><div class="rp-label">Channels</div><div style="font-size:12px;color:#606060">All accessible channels (loading\u2026)</div></div>';}}
+        if(cfg.filters.includes("channels")){if(s.availableChannels.length){const chips=s.availableChannels.slice(0,12).map(function(ch){const a=s.selectedChannels.includes(ch.id)?" active":"";return'<span class="rp-chip'+a+'" onclick="_rpToggleChannel(this.dataset.id)" data-id="'+esc(ch.id)+'">#'+esc(ch.name)+'</span>';}).join("");fieldsHtml+='<div class="rp-field"><div class="rp-label">Channels</div><div class="rp-chips">'+chips+'</div></div>';}else{fieldsHtml+='<div class="rp-field"><div class="rp-label">Channels</div><div style="font-size:12px;color:#606060">All accessible channels (loading\u2026)</div></div>';}}
         if(cfg.filters.includes("issueTypes")&&cfg.issueTypeOptions){const chips=cfg.issueTypeOptions.map(function(t){const a=s.selectedIssueTypes.includes(t.id)?" active":"";return'<span class="rp-chip'+a+'" onclick="_rpToggleIssueType(\''+t.id+'\')">'+esc(t.name)+'</span>';}).join("");fieldsHtml+='<div class="rp-field"><div class="rp-label">Include</div><div class="rp-chips">'+chips+'</div></div>';}
         if(cfg.filters.includes("since")){const opts=SINCE_OPTIONS.map(function(o){return'<option value="'+o.value+'"'+(s.since===o.value?" selected":"")+">"+esc(o.label)+"</option>";}).join("");fieldsHtml+='<div class="rp-field"><div class="rp-label">Since date</div><select class="rp-select" onchange="_rpSetSince(this.value)">'+opts+"</select></div>";}
         if(cfg.filters.includes("query")){fieldsHtml+='<div class="rp-field"><div class="rp-label">Search query (optional)</div><input class="rp-input" type="text" placeholder="e.g. from:boss@co.com" value="'+esc(s.query)+'" oninput="_rpSetQuery(this.value)" /></div>';}
@@ -23067,9 +23170,9 @@
         let previewHtml="";
         if(!s.previewResult){previewHtml='<div class="rp-preview-label">Preview</div><div class="rp-preview-count" style="color:#505050">Calculating\u2026</div>';}
         else if(s.previewResult.errors&&s.previewResult.errors.length&&!s.previewResult.totalItems){previewHtml='<div class="rp-preview-label">Preview</div><div class="rp-preview-err">'+esc(s.previewResult.errors[0])+"</div>";}
-        else{const count=s.previewResult.totalItems;const word=count===1?"item":"items";previewHtml='<div class="rp-preview-label">Preview</div><div class="rp-preview-count">'+count+" "+word+' matching filters</div><div class="rp-preview-cost">'+esc(s.previewResult.costEstimate||"")+"</div>";}
+        else{const count=s.previewResult.totalItems;const word=count===1?"item":"items";previewHtml='<div class="rp-preview-label">Preview</div><div class="rp-preview-count">'+esc(count)+" "+word+' matching filters</div><div class="rp-preview-cost">'+esc(s.previewResult.costEstimate||"")+"</div>";}
         const syncCount=s.previewResult&&s.previewResult.totalItems!=null?s.previewResult.totalItems:"?";
-        const syncLabel=s.syncing?"Syncing\u2026":"Start Sync ("+syncCount+" items)";
+        const syncLabel=s.syncing?"Syncing\u2026":"Start Sync ("+esc(syncCount)+" items)";
         const syncingAnim=s.syncing?'<div class="rp-pipe-anim"><span class="rp-pipe-dot"></span><span class="rp-pipe-dot"></span><span class="rp-pipe-dot"></span><span style="margin-left:4px">Syncing\u2026</span></div>':"";
         const html='<div class="rp-overlay" id="rp-overlay" onclick="_rpOverlayClick(event)"><div class="rp-modal"><div class="rp-header"><div class="rp-title-block"><div class="rp-title">Sync from '+esc(cfg.label)+'</div><div class="rp-subtitle">Choose what to sync \u2014 start small</div></div><button class="rp-close" onclick="closeResourcePicker()" title="Close">&#x2715;</button></div><div class="rp-body">'+fieldsHtml+'<div class="rp-preview-box'+(s.previewResult?"":" loading")+'" id="rp-preview-box">'+previewHtml+"</div>"+syncingAnim+'</div><div class="rp-footer"><div class="rp-footer-left"><button class="rp-btn rp-btn-cancel" onclick="closeResourcePicker()">Cancel</button><button class="rp-btn rp-btn-quick" onclick="_rpQuickSync()" title="Last 7 days, max 20 items">&#x26A1; Quick Sync</button></div><button class="rp-btn rp-btn-sync" id="rp-sync-btn" onclick="_rpStartSync()"'+(s.syncing?" disabled":"")+">"+syncLabel+"</button></div></div></div>";
         const el=document.getElementById("rp-overlay");
@@ -23199,15 +23302,15 @@
             '">' +
             pct +
             '%</div><div style="font-size:11px;color:var(--text-secondary)">' +
-            (lastReport.averageScore || 0) +
+            esc(lastReport.averageScore || 0) +
             "/" +
-            (lastReport.maxScore || 0) +
+            esc(lastReport.maxScore || 0) +
             "</div></div>" +
             '<div class="obs-stat"><div style="font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.4px">Pages</div><div style="font-size:24px;font-weight:600;color:var(--text-bright)">' +
-            (lastReport.totalPages || 0) +
+            esc(lastReport.totalPages || 0) +
             '</div><div style="font-size:11px;color:var(--text-secondary)">scored</div></div>' +
             '<div class="obs-stat"><div style="font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.4px">Issues</div><div style="font-size:24px;font-weight:600;color:var(--amber)">' +
-            ((lastReport.orphanCount || 0) +
+            esc((lastReport.orphanCount || 0) +
               (lastReport.gapCount || 0) +
               (lastReport.contradictionCount || 0)) +
             '</div><div style="font-size:11px;color:var(--text-secondary)">orphans + gaps + conflicts</div></div>' +
@@ -23254,7 +23357,7 @@
               '" cy="' +
               p[1].toFixed(1) +
               '" r="3" fill="var(--accent)"><title>Score: ' +
-              (p[2].scoreAfter || p[2].score || 0) +
+              esc(p[2].scoreAfter || p[2].score || 0) +
               "/" +
               max +
               "</title></circle>";
@@ -23297,8 +23400,8 @@
                 "</div>" +
                 '<div style="font-size:11px;color:var(--text-muted)">' +
                 dt +
-                (e.duration ? " · " + e.duration + "ms" : "") +
-                (e.llmCalls ? " · " + e.llmCalls + " LLM calls" : "") +
+                (e.duration ? " · " + esc(e.duration) + "ms" : "") +
+                (e.llmCalls ? " · " + esc(e.llmCalls) + " LLM calls" : "") +
                 "</div>" +
                 (e.result
                   ? '<div style="margin-top:6px;font-size:12px;color:var(--text-secondary)">' +
@@ -23323,9 +23426,9 @@
                 '<span style="color:var(--text-bright)">' +
                 esc(String(id)) +
                 "</span>" +
-                '<button onclick="loadObserverReportInView(\'' +
+                '<button onclick="loadObserverReportInView(this.dataset.id)" data-id="' +
                 esc(String(id)) +
-                "')\" style=\"font-size:11px;padding:3px 8px;background:transparent;border:1px solid var(--border);color:var(--text-secondary);border-radius:var(--radius-sm);cursor:pointer\">View</button>" +
+                "\" style=\"font-size:11px;padding:3px 8px;background:transparent;border:1px solid var(--border);color:var(--text-secondary);border-radius:var(--radius-sm);cursor:pointer\">View</button>" +
                 "</div>"
               );
             })
@@ -23364,11 +23467,11 @@
             ';margin-top:4px">' +
             pct +
             "% — " +
-            (data.averageScore || 0) +
+            esc(data.averageScore || 0) +
             "/" +
-            (data.maxScore || 0) +
+            esc(data.maxScore || 0) +
             " · " +
-            (data.totalPages || 0) +
+            esc(data.totalPages || 0) +
             " pages · " +
             ((data.improvements && data.improvements.length) || 0) +
             " improvements</div></div>";
@@ -24789,7 +24892,7 @@
             ? '<span class="commit-badge wiki">wiki</span>'
             : '<span class="commit-badge code">code</span>';
           document.getElementById("tl-commit-info").innerHTML =
-            `<span class="tl-hash">${commit.hashShort}</span>${badge}<span>${esc(commit.message)}</span><span style="margin-left:auto;color:var(--text-muted)">${dateStr} · ${commit.author}</span>`;
+            `<span class="tl-hash">${commit.hashShort}</span>${badge}<span>${esc(commit.message)}</span><span style="margin-left:auto;color:var(--text-muted)">${dateStr} · ${esc(commit.author)}</span>`;
         }
 
         // In graph mode, skip heavy renders during drag — only render on release

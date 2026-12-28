@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, writeFileSync, readFileSync, statSync } from 'no
 import { join, basename, extname, relative } from 'node:path';
 import { getVaultConfig, listWikiPages, readWikiPage, getVaultStats, extractWikilinks, wikilinkTarget } from './vault.js';
 import type { VaultConfig, WikiPage } from './vault.js';
+import { cleanHtml } from './clean-html.js';
 
 export interface PublishOptions {
   outDir: string;
@@ -190,11 +191,11 @@ function renderPageHtml(
   <main class="page-content">
     <article>
       <header class="page-header">
-        <span class="category-badge category-${page.category}">${escapeHtml(categoryLabel)}</span>
+        <span class="category-badge category-${escapeHtml(page.category)}">${escapeHtml(categoryLabel)}</span>
         <h1>${escapeHtml(page.title)}</h1>
         <div class="page-meta">
           <span>${page.wordCount.toLocaleString()} words</span>
-          <span>Updated ${page.updated}</span>
+          <span>Updated ${escapeHtml(page.updated)}</span>
           ${page.wikilinks.length > 0 ? `<span>${page.wikilinks.length} links</span>` : ''}
         </div>
       </header>
@@ -248,7 +249,7 @@ function renderIndexHtml(pages: PageMeta[], options: PublishOptions, config: Vau
         )
         .join('\n');
       return `<section class="category-section">
-      <h2><span class="category-badge category-${category}">${escapeHtml(label)}</span> ${escapeHtml(label)} <span class="count">(${categoryPages.length})</span></h2>
+      <h2><span class="category-badge category-${escapeHtml(category)}">${escapeHtml(label)}</span> ${escapeHtml(label)} <span class="count">(${categoryPages.length})</span></h2>
       <ul>${items}</ul>
     </section>`;
     })
@@ -467,9 +468,9 @@ function markdownToHtml(
   titleMap: Map<string, string>,
   titleMapLower: Map<string, string>,
 ): string {
-  let html = md;
+  let html = md.replace(/\0/g, '');
 
-  // Take code out first, so no rule below rewrites it; it goes back in at the end
+  // Take code and wikilinks out first, so no rule below rewrites them; they go back in at the end
   const codes: string[] = [];
   const stash = (code: string): string => `\u0000${codes.push(code) - 1}\u0000`;
 
@@ -485,9 +486,9 @@ function markdownToHtml(
   html = html.replace(/\[\[([^\]]+)\]\]/g, (_, title: string) => {
     const { slug, label } = resolveWikilink(title, titleMap, titleMapLower);
     if (slug) {
-      return `<a href="${encodeURIComponent(slug)}.html" class="wiki-link">${escapeHtml(label)}</a>`;
+      return stash(`<a href="${encodeURIComponent(slug)}.html" class="wiki-link">${escapeHtml(label)}</a>`);
     }
-    return `<span class="wiki-link broken">${escapeHtml(label)}</span>`;
+    return stash(`<span class="wiki-link broken">${escapeHtml(label)}</span>`);
   });
 
   // Headings
@@ -545,7 +546,10 @@ function markdownToHtml(
     }
   }
 
-  return result.join('\n').replace(/\u0000(\d+)\u0000/g, (_, n: string) => codes[Number(n)] ?? '');
+  // Into the text only: inside a tag they could end the value of an attribute
+  const putBack = (text: string): string =>
+    text.replace(/<[^>]*>|\0(\d+)\0/g, (part, n?: string) => (n ? putBack(codes[Number(n)] ?? '') : part));
+  return putBack(cleanHtml(result.join('\n')));
 }
 
 function escapeHtml(s: string): string {

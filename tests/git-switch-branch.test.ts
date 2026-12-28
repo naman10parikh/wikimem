@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { simpleGit } from 'simple-git';
-import { getBranches, switchBranch } from '../src/core/git.js';
+import { createBranch, getBranches, restoreToCommit, switchBranch } from '../src/core/git.js';
 
 describe('switchBranch', () => {
   let root: string;
@@ -32,6 +32,16 @@ describe('switchBranch', () => {
     writeFileSync(page, 'my edit\n');
 
     expect((await switchBranch(root, name)).switched).toBe(false);
+    expect(readFileSync(page, 'utf-8')).toBe('my edit\n');
+  });
+
+  it('deletes no branch and discards no edit when a name or a commit is an option', async () => {
+    writeFileSync(page, 'my edit\n');
+
+    expect((await createBranch(root, '-D', 'other')).created).toBe(false);
+    expect((await createBranch(root, 'other', '-D')).created).toBe(false);
+    expect((await getBranches(root)).all).toContain('other');
+    expect((await restoreToCommit(root, '-f')).restored).toBe(false);
     expect(readFileSync(page, 'utf-8')).toBe('my edit\n');
   });
 

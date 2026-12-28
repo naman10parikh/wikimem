@@ -11,6 +11,28 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 
 import { resolveCanonicalIssuer } from './oauth-endpoints.js';
 
+/** What a tunnel or a proxy adds to a request that it passes on */
+const FORWARDING_HEADERS = ['x-forwarded-for', 'x-forwarded-host', 'forwarded', 'cf-connecting-ip', 'x-real-ip'];
+
+/** True when the request was made on this computer: under one of its own names, and not passed on by a tunnel */
+export function isFromThisComputer(req: Request): boolean {
+  return /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host ?? '')
+    && !FORWARDING_HEADERS.some((name) => req.headers[name] !== undefined);
+}
+
+/** True when a browser says that the page of another website sent the request. A script sends neither header. */
+export function isFromAnotherSite(req: Request): boolean {
+  const { host, origin, 'sec-fetch-site': site } = req.headers;
+  return (origin !== undefined && origin !== `http://${host}`)
+    || (site !== undefined && site !== 'same-origin' && site !== 'none');
+}
+
+/** Compares two secrets in a time that does not tell how much of them is right */
+export function isSameSecret(a: string, b: string): boolean {
+  const digest = (text: string): Buffer => createHash('sha256').update(text).digest();
+  return timingSafeEqual(digest(a), digest(b));
+}
+
 /** Cheap HTML escape used only in the consent template. */
 export function escapeHtml(input: string): string {
   return input
@@ -61,6 +83,10 @@ interface ConsentPageParams {
   state: string;
   resource: string;
   formAction: string;
+  /** Ask for the approval code, because the request does not come from this computer */
+  needsCode: boolean;
+  /** The code typed before was not the right one */
+  isCodeWrong?: boolean;
 }
 
 const SCOPE_DESCRIPTIONS: Record<string, string> = {
@@ -77,6 +103,10 @@ export function renderConsentPage(params: ConsentPageParams): string {
       return `<li><code>${escapeHtml(s)}</code> — ${escapeHtml(description)}</li>`;
     })
     .join('');
+  const codeField = params.needsCode
+    ? `<p><label>Approval code <input name="approval_code" autocomplete="off" autofocus required /></label></p>
+    <p>${params.isCodeWrong ? '<strong>That is not the code.</strong> ' : ''}You find it in the terminal where <code>wikimem serve</code> runs. It changes after 5 wrong tries.</p>`
+    : '';
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -96,13 +126,14 @@ export function renderConsentPage(params: ConsentPageParams): string {
     .allow:hover { background: #581c87; }
     .deny { background: #2a2a28; color: #eaeaea; }
     .deny:hover { background: #333; }
+    input { font: inherit; width: 9em; padding: 8px 12px; border-radius: 8px; border: 1px solid #444; background: #141312; color: #eaeaea; text-transform: uppercase; }
     .meta { margin-top: 20px; font-size: 12px; color: #7a7a7a; }
   </style>
 </head>
 <body>
   <form class="card" method="POST" action="${escapeHtml(params.formAction)}">
     <h1>Connect to WikiMem</h1>
-    <p>Client <strong>${escapeHtml(params.clientName)}</strong> is requesting access to your wiki.</p>
+    <p>Client <strong>${escapeHtml(params.clientName)}</strong> is requesting access to your wiki. Allow sends the access to <strong>${escapeHtml(new URL(params.redirectUri).host)}</strong>.</p>
     <ul>${scopeRows}</ul>
     <input type="hidden" name="client_id" value="${escapeHtml(params.clientId)}" />
     <input type="hidden" name="redirect_uri" value="${escapeHtml(params.redirectUri)}" />
@@ -111,9 +142,10 @@ export function renderConsentPage(params: ConsentPageParams): string {
     <input type="hidden" name="code_challenge_method" value="${escapeHtml(params.codeChallengeMethod)}" />
     <input type="hidden" name="state" value="${escapeHtml(params.state)}" />
     <input type="hidden" name="resource" value="${escapeHtml(params.resource)}" />
+    ${codeField}
     <div class="actions">
       <button class="allow" name="action" value="allow" type="submit">Allow</button>
-      <button class="deny" name="action" value="deny" type="submit">Deny</button>
+      <button class="deny" name="action" value="deny" type="submit" formnovalidate>Deny</button>
     </div>
     <div class="meta">Resource: <code>${escapeHtml(params.resource)}</code></div>
   </form>

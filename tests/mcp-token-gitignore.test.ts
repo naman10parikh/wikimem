@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ensureVaultGitignore } from '../src/core/privacy.js';
 
-const SECRET_FILES = ['.wikimem/mcp-client-tokens.json', '.wikimem/oauth-secret'];
+const SECRET_FILES = ['.wikimem/mcp-client-tokens.json', '.wikimem/oauth-secret', '.wikimem/webhook-id.txt', '.wikimem/automations.json'];
 
-describe('ensureVaultGitignore and the MCP secrets', () => {
+describe('ensureVaultGitignore and the MCP and webhook secrets', () => {
   let root: string;
 
   beforeEach(() => {
