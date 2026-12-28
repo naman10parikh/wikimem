@@ -809,6 +809,7 @@ export async function startMcpServer(vault: string): Promise<void> {
     onLine(rest);
     process.stderr.write('[wikimem-mcp] stdin closed, shutting down.\n');
     // Answer the requests that are still running before leaving
-    void Promise.allSettled([...running]).then(() => process.exit(0));
+    // Leave only once the last answer is sent: process.exit alone cuts one above 64 KB short.
+    void Promise.allSettled([...running]).then(() => process.stdout.write('', () => process.exit(0)));
   });
 }
