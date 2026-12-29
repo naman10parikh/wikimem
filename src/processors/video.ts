@@ -18,7 +18,7 @@ export function isVideoFile(filePath: string): boolean {
   return SUPPORTED_EXTENSIONS.has(extname(filePath).toLowerCase());
 }
 
-export async function processVideo(filePath: string): Promise<VideoResult> {
+export async function processVideo(filePath: string, local = false): Promise<VideoResult> {
   const ext = extname(filePath).toLowerCase();
   const title = basename(filePath, ext);
 
@@ -59,7 +59,7 @@ export async function processVideo(filePath: string): Promise<VideoResult> {
 
   // Step 2: Transcribe the extracted audio
   try {
-    const audioResult = await processAudio(audioPath);
+    const audioResult = await processAudio(audioPath, local);
 
     // Get video duration
     const duration = getDuration(filePath);

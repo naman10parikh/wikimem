@@ -108,7 +108,8 @@ function createConcreteProvider(id: ProviderChainId, config: ProviderChainConfig
 }
 
 /**
- * Ordered LLM provider that tries each backend until one succeeds (Claude → OpenAI → Ollama by default).
+ * Ordered LLM provider that tries each backend until one succeeds. By default a cloud vault goes on to OpenAI and then
+ * to Ollama, and a vault on Ollama goes on to nobody.
  * Providers without credentials are omitted from the chain.
  */
 class FallbackLLMProvider implements LLMProvider {
@@ -321,10 +322,11 @@ export function createProviderFromUserConfig(
         `Unknown providers.primary in config.yaml: "${block.primary}". Use claude, openai or ollama.`,
       );
     }
-    const fallbackRaw =
-      block.fallback === undefined ? (['openai', 'ollama'] as const) : block.fallback;
+    // A local vault goes to a cloud API only when its owner names one in `fallback`. YAML reads one name there as a
+    // string and an empty line as null
+    const fallbackRaw = [block.fallback ?? (primary === 'ollama' ? [] : ['openai', 'ollama'])].flat();
     const fallbackIds = fallbackRaw
-      .map((n) => normalizeProviderId(n))
+      .map((n) => normalizeProviderId(String(n)))
       .filter((x): x is ProviderChainId => x !== null);
 
     const legacy = legacyApiKeyForProvider(userConfig.provider, userConfig.api_key);

@@ -79,6 +79,16 @@ export function registerPublishCommand(program: Command): void {
 
       const result = publishWiki(vaultRoot, publishOpts);
 
+      if (result.cleaned.length > 0) {
+        console.log(chalk.yellow('\nAn earlier version put your log into this site: the questions you asked and where your files are.'));
+        console.log(chalk.yellow(`  These files showed it and no longer do: ${result.cleaned.join(', ')}`));
+        console.log(chalk.yellow('  A copy that is online or in git still does. Delete or replace the same files there.'));
+      }
+      if (result.leftOver.length > 0) {
+        console.log(chalk.yellow(`\nLeft in the folder by an earlier run, and not made by this one: ${result.leftOver.join(', ')}`));
+        console.log(chalk.yellow('  Delete them if nobody should read them any more.'));
+      }
+
       if (result.pagesPublished === 0) {
         console.log(chalk.yellow('No pages to publish.'));
         return;

@@ -29,8 +29,9 @@ All notable changes to wikimem are documented here.
 - **Webhooks need the key in their address** — from outside your computer all of them do, and the ingest webhook always does.
 - **Scripts from the web run only as the exact file we chose** — each has a fixed version and an integrity hash.
 - **No other website can show the app in a frame** — so a click there cannot press a button here.
-- **A question and a key go only to the company they are for** — the Ask box uses the vault's own model until you pick another, and sends it with that company's key.
-- **`wikimem publish` leaves out the wiki log** — it holds the questions you asked and where your files are.
+- **A question and a key go only to the company they are for** — the Ask box uses the vault's own model until you pick another, and sends it with that company's key. A pick counts for that vault only.
+- **A vault on Ollama keeps its text, pictures and sound on your computer** — a failed call no longer goes on to OpenAI by itself, and no picture or recording goes to a cloud API because its key is set. Text goes there only when you name a cloud provider yourself: in `providers.fallback`, with `-p` or in the Ask box. In any vault, `processing.audio` with `whisper` keeps sound here.
+- **`wikimem publish` leaves out the wiki log** — it holds the questions you asked and where your files are. A site that an earlier version made still shows it: publish into the same folder again, and wikimem deletes the files that show it and names them. Delete them yourself where you put them online or in git.
 - **`/mcp` endpoint protected** — Bearer token validated (audience claim = canonical URI, scope check). 401 + WWW-Authenticate pointer to resource_metadata URL on missing/invalid token (RFC 9728).
 - **OAuth code-verifier hash check** — PKCE S256 enforced at token endpoint.
 - **Refresh token rotation** — old refresh token invalidated on new issuance (OAuth 2.1 §4.3.1 compliance).
@@ -38,7 +39,11 @@ All notable changes to wikimem are documented here.
 
 ### Bug Fixes
 
-- **A change is for one page** — deleting, saving, renaming or moving a page never touches another with the same title or file name. A request that fits several is refused until it says which one (`?path=`).
+- **A change is for one page** — deleting, saving, renaming or moving a page never touches another with the same title or file name. A request that fits several is refused until it says which one (`?path=`). In the web app a click opens the page you clicked, and a name that fits several pages asks which one.
+- **The web editor changes only what you type** — it opens on the text of the file and gives back every part you did not touch as it was. Before, a save could lose a heading, a table, a task list or a comment, or write the page's details into its text.
+- **A page's details are saved as values** — a quote, a colon or a list in a title, a tag or a link no longer breaks them (`PATCH /api/pages/:title/details`).
+- **A tick in the web app means that it worked** — a save, an upload, a sync or a sign-in that failed now says so, with the reason.
+- **OpenAI's reasoning models answer in the Ask box** — they refused the old name of the length limit.
 - **Each page has its own version history** — also when two folders hold a file of the same name.
 - **A page whose details cannot be read is still listed and opened** — under its file name.
 - **GitHub and Notion sync write headers that can be read** — also with quotes or colons in a title.

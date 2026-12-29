@@ -13,7 +13,7 @@ const part = (pattern: RegExp): string => pattern.exec(page)?.[0] ?? '';
 /** The page's own functions, with a Markdown renderer that hands on all text as HTML, the worst there can be */
 const app = new Function('marked', [
   ...(page.match(/^ {6}function esc\(s\).*(?:\n {8}.*)*(?:\n {6}\})?/gm) ?? []), // the last one counts, as in the page
-  part(/(?<=breaks: false \}\);\n {6}\}\n)[\s\S]*?(?= {6}function wireWikilinks)/),
+  part(/(?<=breaks: false \}\);\n {6}\}\n)[\s\S]*?(?= {6}function addCopyButtons)/),
   part(/ {8}function injectCitations[\s\S]*?\n {8}\}/),
   'return { esc, renderMarkdown, renderWikilinks, injectCitations };',
 ].join('\n'))({ parse: (text: string) => text }) as {

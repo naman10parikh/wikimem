@@ -273,7 +273,7 @@ improvement:
 | Variable | Purpose |
 | --- | --- |
 | `ANTHROPIC_API_KEY` | Claude API access (the default provider) |
-| `OPENAI_API_KEY` | OpenAI API access |
+| `OPENAI_API_KEY` | OpenAI API access, also for audio transcription |
 | `OLLAMA_BASE_URL` | Ollama server URL (default `http://localhost:11434`) |
 | `FIRECRAWL_API_KEY` | Better URL-to-Markdown (optional) |
 | `DEEPGRAM_API_KEY` | Audio transcription (optional; falls back to Whisper) |
@@ -285,19 +285,24 @@ improvement:
 | OpenAI | `-p openai` | `gpt-4o` |
 | Ollama | `-p ollama` | `llama3.2` |
 
-Ollama runs fully local: no API keys, no network, no data leaves your machine.
+Ollama needs no API key. A vault on Ollama sends no text, picture or sound to a cloud model, unless you name one
+yourself: under `providers.fallback`, with `-p`, or in the Ask box. An app that you connect over MCP gets the pages it
+asks for.
 
 ### Obsidian and privacy
 
 Every vault is an Obsidian vault. Open the folder in Obsidian with no plugins: `[[wikilinks]]` become backlinks,
 YAML frontmatter becomes page metadata, and the graph and tag views work.
 
-Everything runs locally; the wiki is a folder of Markdown files. Nothing leaves your machine except LLM calls, and
-those are optional with Ollama. `raw/` and `config.yaml` are excluded from git by default.
+WikiMem runs on your computer, and the wiki is a folder of Markdown files. What you send to a model leaves it: text
+goes to the provider you choose, pictures go to Anthropic, and sound goes to OpenAI or Deepgram, when their keys are
+set. With Ollama all of that stays on your computer. Links, connectors and a daily check for a new version use the
+network too. `raw/` and `config.yaml` are excluded from git by default.
 
 | Path | Safe to commit? | Why |
 | --- | :-: | --- |
-| `wiki/` | ✅ | LLM-written summaries, no raw personal data |
+| `wiki/` | ✅ | Summaries that a model wrote from your sources |
+| `wiki/log.md` | Only in a private repository | Every question you asked, and where your files are |
 | `AGENTS.md` | ✅ | The schema file, no personal data |
 | `raw/` | ❌ | Your original source files |
 | `config.yaml` | ❌ | May contain API keys |

@@ -75,6 +75,8 @@ async function _ingestSourceInner(
 
   const isUrl = source.startsWith('http://') || source.startsWith('https://');
   const now = new Date().toISOString().split('T')[0] ?? '';
+  const { loadConfig } = await import('./config.js');
+  const userConfig = loadConfig(config.configPath);
 
   // Step 1: Get content as markdown
   let content: string;
@@ -116,17 +118,23 @@ async function _ingestSourceInner(
       needsCopyToRaw = true;
     }
 
+    // A vault on Ollama stays on this computer: no picture or sound of it goes to a cloud API, also when it names a cloud
+    // provider to fall back on. Sound stays here for any vault whose owner switched the local Whisper on
+    const local = /^(chain:)?ollama\b/.test(provider.name);
+    const { audio } = userConfig.processing ?? {};
+    const localSound = local || Boolean(audio?.enabled && /^whisper$/i.test(String(audio.provider)));
+
     // Process based on file type — supports every major format
     if (isImageFile(source)) {
-      const result = await processImage(source);
+      const result = await processImage(source, local);
       content = result.markdown;
       title = result.title;
     } else if (isAudioFile(source)) {
-      const result = await processAudio(source);
+      const result = await processAudio(source, localSound);
       content = result.markdown;
       title = result.title;
     } else if (isVideoFile(source)) {
-      const result = await processVideo(source);
+      const result = await processVideo(source, localSound);
       content = result.markdown;
       title = result.title;
     } else if (isPdfFile(source)) {
@@ -268,8 +276,6 @@ async function _ingestSourceInner(
     : '';
 
   // Load prompt overrides from config.yaml (UXO-077)
-  const { loadConfig } = await import('./config.js');
-  const userConfig = loadConfig(config.configPath);
   const promptOverrides = userConfig.pipeline?.prompts ?? {};
 
   const prompt = buildIngestPrompt(content, title, schema, indexContent, getPrompt('llm-compile-user', promptOverrides));

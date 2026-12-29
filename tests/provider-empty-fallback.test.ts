@@ -15,8 +15,15 @@ describe('provider chain fallback list', () => {
     expect(provider.name).toBe('chain:ollama');
   });
 
-  it('keeps the default fallbacks when fallback is not set', () => {
+  it('keeps a local vault local when fallback is not set', () => {
     const provider = createProviderFromUserConfig({ providers: { primary: 'ollama' } });
-    expect(provider.name).toBe('chain:ollama→openai');
+    expect(provider.name).toBe('chain:ollama');
   });
+
+  // YAML reads "fallback:" as null, "fallback: openai" as a string, and an empty line of the list as [null]
+  it.each([[null, 'chain:ollama'], [[null], 'chain:ollama'], ['openai', 'chain:ollama→openai'], [['openai'], 'chain:ollama→openai']])(
+    'understands what a person can write there: %j', (fallback, chain) => {
+      const provider = createProviderFromUserConfig({ providers: { primary: 'ollama', fallback: fallback as string[] } });
+      expect(provider.name).toBe(chain);
+    });
 });

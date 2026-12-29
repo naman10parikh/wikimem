@@ -11,8 +11,8 @@
  * Budget: max 3 LLM calls per run.
  */
 
-import { readFileSync, writeFileSync } from 'node:fs';
-import { basename } from 'node:path';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import matter from 'gray-matter';
 import { parsePage, readWikiPage } from '../vault.js';
 import type { LLMProvider } from '../../providers/types.js';
@@ -300,15 +300,14 @@ export async function runKarp003(
   };
 }
 
-async function resolveProvider(samplePath: string): Promise<LLMProvider | null> {
+/** The provider of the vault that the page is in: without its config.yaml, a local vault's text would go to Claude */
+async function resolveProvider(pagePath: string): Promise<LLMProvider | null> {
   try {
     const { loadConfig } = await import('../config.js');
     const { createProviderFromUserConfig } = await import('../../providers/index.js');
-    const configPath = samplePath.includes('.wikimem')
-      ? samplePath.split('.wikimem')[0] + '.wikimem/config.yaml'
-      : undefined;
-    const userConfig = loadConfig(configPath ?? '');
-    return createProviderFromUserConfig(userConfig);
+    let folder = dirname(pagePath);
+    while (!existsSync(join(folder, 'config.yaml')) && dirname(folder) !== folder) folder = dirname(folder);
+    return createProviderFromUserConfig(loadConfig(join(folder, 'config.yaml')), { area: 'observer' });
   } catch {
     return null;
   }
