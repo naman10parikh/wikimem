@@ -59,7 +59,7 @@ WikiMem ingests raw sources in any format: PDFs you've never opened in Notion, a
 
 Perplexity Spaces is excellent for research tasks that require current, public information. It fetches from the web, synthesizes across sources, stays up to date.
 
-WikiMem is for your private knowledge: PDFs you own, audio you recorded, internal docs, curated URLs you've saved. The knowledge stays on your machine. Nothing is sent anywhere except LLM API calls (optional if you use Ollama).
+WikiMem is for your private knowledge: PDFs you own, audio you recorded, internal docs, curated URLs you've saved. The wiki stays on your machine. What you send to a model leaves it: text goes to the provider you choose, pictures to Anthropic, and sound to OpenAI or Deepgram. With Ollama all of that stays on your machine too.
 
 These tools are complementary: use Perplexity for external research, WikiMem for compiling your own material.
 

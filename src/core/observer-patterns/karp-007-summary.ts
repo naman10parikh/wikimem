@@ -13,7 +13,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { parsePage, readWikiPage } from '../vault.js';
+import { getVaultConfig, parsePage, readWikiPage } from '../vault.js';
 import type { LLMProvider } from '../../providers/types.js';
 
 export interface WikiSummaryResult {
@@ -289,9 +289,7 @@ async function resolveProvider(vaultRoot: string): Promise<LLMProvider | null> {
   try {
     const { loadConfig } = await import('../config.js');
     const { createProviderFromUserConfig } = await import('../../providers/index.js');
-    const configPath = join(vaultRoot, '.wikimem', 'config.yaml');
-    const userConfig = loadConfig(existsSync(configPath) ? configPath : '');
-    return createProviderFromUserConfig(userConfig);
+    return createProviderFromUserConfig(loadConfig(getVaultConfig(vaultRoot).configPath), { area: 'observer' });
   } catch {
     return null;
   }

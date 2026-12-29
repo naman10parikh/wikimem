@@ -11,7 +11,8 @@ import { hostname, userInfo } from 'node:os';
 // ── Gitignore ────────────────────────────────────────────────────────────────
 
 const GITIGNORE_BLOCK = `# wikimem — privacy protection
-# Only wiki/ and AGENTS.md are safe to commit.
+# Only wiki/ and AGENTS.md are safe to commit. In a public repository leave out wiki/log.md too:
+# it holds every question you asked, and where your files are.
 .wikimem/tokens.json
 .wikimem/api-keys.json
 .wikimem/mcp-client-tokens.json

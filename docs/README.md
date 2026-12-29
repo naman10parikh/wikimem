@@ -82,9 +82,14 @@ Audio needs an OpenAI or Deepgram key, or the local Whisper tool.
 
 **Does any data leave the machine?**
 The vault itself stays in a local folder.
-Source text goes to the model provider you choose, unless that provider is Ollama.
+Source text and questions go to the model provider you choose, unless that provider is Ollama.
+If `providers` names no `fallback`, a cloud vault whose provider fails goes on to OpenAI when it has a key for it. A vault on Ollama goes on to nobody.
 Images go to the Anthropic API, and audio goes to OpenAI or Deepgram when those keys are set.
+A vault on Ollama keeps both on your computer, and [`processing.audio`](configuration.md#processing) keeps audio there in any vault.
 Connectors fetch from the platforms you sign in to.
+An app that you connect over MCP gets the pages it asks for.
+`wikimem publish` leaves out the log, which holds your questions and where your files are.
+A site that an earlier version made still shows it: publish into the same folder again, and delete the files it names wherever you put them online or in git.
 When the web app starts, [src/core/privacy.ts](../src/core/privacy.ts) writes a `.gitignore` that keeps `raw/`, `config.yaml` and token files out of git.
 Once a day the CLI asks the npm registry whether a newer version exists.
 

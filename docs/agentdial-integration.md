@@ -17,9 +17,9 @@ The endpoints accept the webhook payload from AgentDial's gateway, call the exis
 
 ## Privacy Model
 
-All data stays in the user's vault:
+Where the data goes:
 - Email bodies are written to `raw/_agentdial_tmp/` and ingested like any other source
-- Slack questions are answered from local wiki pages only — no data leaves the vault
+- Slack questions are answered from local wiki pages only. The vault's own model writes the answer: a cloud provider gets the question and those pages, and with Ollama they stay on this computer
 - No telemetry is sent to AgentDial beyond the webhook response
 
 ## Setup

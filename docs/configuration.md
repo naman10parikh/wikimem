@@ -78,24 +78,12 @@ search:
 # ---------------------------------------------------------------------------
 # Multi-Modal Processing
 # ---------------------------------------------------------------------------
+# Pictures, recordings, videos and PDFs are always taken in. The section
+# "processing" below says which of them go to a cloud API, and when.
 processing:
-  # Audio transcription
   audio:
-    enabled: false          # Set true to enable audio processing
-    provider: whisper       # whisper (local CLI) | deepgram (cloud API)
-    # deepgram_api_key: ~   # Or set DEEPGRAM_API_KEY env var
-
-  # Image description via vision model
-  image:
-    enabled: false          # Requires ANTHROPIC_API_KEY (uses Claude Vision)
-
-  # PDF text extraction
-  pdf:
-    enabled: true           # Built-in, no external dependencies
-
-  # Video processing (audio extraction + transcription)
-  video:
-    enabled: false          # Requires ffmpeg + whisper
+    enabled: false          # true with whisper: sound stays on this computer
+    provider: whisper       # The Whisper tool installed on this computer
 ```
 
 ## Field Reference
@@ -107,6 +95,16 @@ processing:
 | `provider` | string | `claude` | LLM provider: `claude`, `openai`, `ollama` |
 | `model` | string | Provider default | Model name (e.g., `gpt-4o-mini`, `llama3.2:70b`) |
 | `api_key` | string | From env | API key (prefer env vars over inline) |
+
+### providers
+
+Optional. WikiMem tries `primary`, and when that fails each name in `fallback`. A provider without a key is skipped.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `providers.primary` | string | None | `claude`, `openai` or `ollama`. When it is set, `provider` above is ignored |
+| `providers.fallback` | list | `openai`, `ollama`. None when `primary` is `ollama` | Who gets your text when `primary` fails. `[]` means nobody |
+| `providers.keys` | object | From env | `anthropic`, `openai` and `ollama_url` |
 
 ### vault
 
@@ -146,11 +144,17 @@ Each source is an object with:
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `processing.audio.enabled` | boolean | `false` | Enable audio transcription |
-| `processing.audio.provider` | string | `whisper` | Transcription provider |
-| `processing.image.enabled` | boolean | `false` | Enable image description |
-| `processing.pdf.enabled` | boolean | `true` | Enable PDF extraction |
-| `processing.video.enabled` | boolean | `false` | Enable video processing |
+| `processing.audio.enabled` | boolean | `false` | `true` with `provider: whisper` keeps sound on this computer, whatever keys are set |
+| `processing.audio.provider` | string | `whisper` | `whisper` is the tool installed on this computer. Another name changes nothing |
+
+Pictures, recordings, videos and PDFs are taken in whatever this section says. In a vault on a cloud provider:
+
+- A picture goes to Anthropic when `ANTHROPIC_API_KEY` is set.
+- A recording, or the sound of a video, goes to OpenAI when `OPENAI_API_KEY` is set, or else to Deepgram when
+  `DEEPGRAM_API_KEY` is set. Without both, the Whisper tool on this computer writes it out.
+
+A vault on Ollama sends neither to anybody. Older config files also hold `processing.image`, `processing.pdf` and
+`processing.video`: WikiMem does not read them, so `enabled: false` there keeps nothing back.
 
 ## Environment Variables
 
@@ -159,10 +163,10 @@ Environment variables take precedence over `config.yaml` for API keys.
 | Variable | Purpose | Used By |
 |----------|---------|---------|
 | `ANTHROPIC_API_KEY` | Claude API access | Claude provider, image processor |
-| `OPENAI_API_KEY` | OpenAI API access | OpenAI provider |
+| `OPENAI_API_KEY` | OpenAI API access | OpenAI provider, audio processor |
 | `OLLAMA_BASE_URL` | Ollama server URL | Ollama provider (default: `http://localhost:11434`) |
 | `FIRECRAWL_API_KEY` | Firecrawl web scraping API | URL processor (optional, falls back to fetch) |
-| `DEEPGRAM_API_KEY` | Deepgram audio transcription | Audio processor (optional, falls back to Whisper) |
+| `DEEPGRAM_API_KEY` | Deepgram audio transcription | Audio processor without an OpenAI key (optional, falls back to Whisper) |
 
 ## CLI Flag Precedence
 
@@ -209,13 +213,6 @@ improve:
 ```yaml
 provider: ollama
 model: llama3.2:70b
-
-processing:
-  audio:
-    enabled: true
-    provider: whisper
-  pdf:
-    enabled: true
 ```
 
 ### Business intelligence wiki
@@ -239,10 +236,4 @@ improve:
   enabled: true
   threshold: 75
   auto_apply: false
-
-processing:
-  pdf:
-    enabled: true
-  image:
-    enabled: true
 ```

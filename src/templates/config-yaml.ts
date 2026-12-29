@@ -10,6 +10,7 @@ model: ~                  # Leave empty for provider default
 # api_key: ~              # Set via ANTHROPIC_API_KEY or OPENAI_API_KEY env var
 
 # Optional: fallback chain (SUP-003) — try primary, then each fallback on failure
+# Without a fallback list a cloud provider goes on to openai and then ollama, and ollama goes on to nobody
 # providers:
 #   primary: claude
 #   fallback:
@@ -68,24 +69,12 @@ search:
   # hybrid: combines bm25 + semantic via reciprocal rank fusion
 
 # Processing
+# Pictures, recordings, videos and PDFs are always taken in. With a cloud provider, a picture goes to Anthropic when
+# ANTHROPIC_API_KEY is set, and sound goes to OpenAI or Deepgram when their key is set. With Ollama both stay here.
 processing:
-  # Audio transcription (requires Whisper or Deepgram)
   audio:
-    enabled: false
-    provider: whisper            # whisper (local) | deepgram (API)
-    # deepgram_api_key: ~
-
-  # Image description (requires vision-capable model)
-  image:
-    enabled: false
-
-  # PDF extraction
-  pdf:
-    enabled: true
-
-  # Video processing (requires ffmpeg)
-  video:
-    enabled: false
+    enabled: false               # true with whisper: sound stays on this computer with any provider
+    provider: whisper            # the Whisper tool installed on this computer
 `;
 }
 

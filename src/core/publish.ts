@@ -3,7 +3,7 @@
  * from wiki content. The outbound complement to ingest/scrape/improve.
  */
 
-import { existsSync, mkdirSync, writeFileSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, writeFileSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join, basename, extname, relative } from 'node:path';
 import { getVaultConfig, listWikiPages, readWikiPage, getVaultStats, extractWikilinks, wikilinkTarget } from './vault.js';
 import type { VaultConfig, WikiPage } from './vault.js';
@@ -23,6 +23,10 @@ export interface PublishResult {
   filesWritten: number;
   outputDir: string;
   formats: string[];
+  /** Files of an earlier site in this folder that showed the log: deleted, or made again without it */
+  cleaned: string[];
+  /** Pages of an earlier site in this folder that this run did not make: still there */
+  leftOver: string[];
 }
 
 interface PageMeta {
@@ -37,6 +41,9 @@ interface PageMeta {
   path: string;
 }
 
+/** An entry of the log, as log-manager.ts writes it, such as "[2026-04-11 10:22] query | the question" */
+const LOG_ENTRY = /\[\d{4}-\d\d-\d\d[^\]\n]*\] [\w-]+ \|/;
+
 // ── Main publish function ──────────────────────────────────────────────────
 
 export function publishWiki(vaultRoot: string, options: PublishOptions): PublishResult {
@@ -44,18 +51,13 @@ export function publishWiki(vaultRoot: string, options: PublishOptions): Publish
   // Never the log: it holds every question a person asked and where their files are
   const pages = listWikiPages(config.wikiDir).filter((pagePath) => pagePath !== config.logPath);
 
-  if (pages.length === 0) {
-    return { pagesPublished: 0, filesWritten: 0, outputDir: options.outDir, formats: [] };
-  }
-
-  mkdirSync(options.outDir, { recursive: true });
-
   // Parse all pages
   const pageMetas: PageMeta[] = [];
   const usedSlugs = new Set<string>(); // lower case, since some disks ignore case
   for (const pagePath of pages) {
     try {
       const page = readWikiPage(pagePath);
+      if (page.frontmatter['type'] === 'log' && LOG_ENTRY.test(page.content)) continue; // the log, moved, renamed or copied
       let slug = basename(pagePath, extname(pagePath));
       // Pages in different folders can share a file name; the later one gets its folder in the slug
       if (usedSlugs.has(slug.toLowerCase())) {
@@ -87,6 +89,13 @@ export function publishWiki(vaultRoot: string, options: PublishOptions): Publish
       // Skip unreadable pages
     }
   }
+
+  const earlier = cleanEarlierSite(options, pageMetas);
+  if (pageMetas.length === 0) {
+    return { pagesPublished: 0, filesWritten: 0, outputDir: options.outDir, formats: [], ...earlier };
+  }
+
+  mkdirSync(options.outDir, { recursive: true });
 
   // Sort by updated date (newest first)
   pageMetas.sort((a, b) => b.updated.localeCompare(a.updated));
@@ -128,7 +137,36 @@ export function publishWiki(vaultRoot: string, options: PublishOptions): Publish
     filesWritten,
     outputDir: options.outDir,
     formats: formatsWritten,
+    ...earlier,
   };
+}
+
+/**
+ * Earlier versions published the log, and a site folder keeps its old files. Deletes those that show the log; this run
+ * then makes its own again. Another page that this run does not make stays, since links elsewhere may lead to it.
+ */
+function cleanEarlierSite(options: PublishOptions, pages: PageMeta[]): Pick<PublishResult, 'cleaned' | 'leftOver'> {
+  const read = (file: string): string => {
+    const path = join(options.outDir, file);
+    return existsSync(path) ? readFileSync(path, 'utf-8') : '';
+  };
+  const showsLog = (file: string, mark: string): boolean => read(file).includes(mark) && LOG_ENTRY.test(read(file));
+
+  const pagesDir = join(options.outDir, 'pages');
+  const oldPages = existsSync(pagesDir) ? readdirSync(pagesDir).filter((f) => f.endsWith('.html')).map((f) => `pages/${f}`) : [];
+  const slugs = new Set(pages.map((p) => `pages/${p.slug}.html`.toLowerCase())); // lower case, since some disks ignore case
+  const isMade = (file: string): boolean => slugs.has(file.toLowerCase());
+
+  const cleaned = [
+    ...oldPages.filter((file) => (file === 'pages/log.html' && !isMade(file)) || showsLog(file, 'category-badge category-log"')),
+    ...['feed.xml', 'feed.json', 'digest.md', 'digest.html'].filter((file) => showsLog(file, 'Wiki Log')),
+  ];
+  for (const file of cleaned) rmSync(join(options.outDir, file));
+
+  // The link in the footer tells a page that wikimem made from one that a person put there
+  const leftOver = oldPages.filter((file) => options.format.includes('html') && !isMade(file)
+    && read(file).includes('https://www.npmjs.com/package/wikimem'));
+  return { cleaned, leftOver };
 }
 
 // ── Static HTML Site ───────────────────────────────────────────────────────

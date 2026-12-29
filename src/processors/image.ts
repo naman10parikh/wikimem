@@ -16,7 +16,8 @@ export function isImageFile(filePath: string): boolean {
   return SUPPORTED_EXTENSIONS.has(extname(filePath).toLowerCase());
 }
 
-export async function processImage(filePath: string): Promise<ImageResult> {
+/** `local`: the picture stays on this computer, so nobody describes it */
+export async function processImage(filePath: string, local = false): Promise<ImageResult> {
   const ext = extname(filePath).toLowerCase();
   const title = basename(filePath, ext);
 
@@ -29,13 +30,15 @@ export async function processImage(filePath: string): Promise<ImageResult> {
   const mediaType = sniffMediaType(imageData) ?? getMediaType(ext);
 
   // Use Claude vision to describe the image
-  const apiKey = process.env['ANTHROPIC_API_KEY'];
+  const apiKey = local ? undefined : process.env['ANTHROPIC_API_KEY'];
   if (!apiKey) {
     // Fallback: create a basic markdown reference without AI description
     return {
       title,
       description: `Image file: ${basename(filePath)}`,
-      markdown: buildMarkdown(title, filePath, `[Image file — set ANTHROPIC_API_KEY for AI description]`),
+      markdown: buildMarkdown(title, filePath, local
+        ? '[Image file — not described: a vault on Ollama keeps its pictures on this computer]'
+        : '[Image file — set ANTHROPIC_API_KEY for AI description]'),
       sourcePath: filePath,
     };
   }

@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 // Git would only make it slow: this vault is no repository
 vi.mock('../src/core/git.js', () => ({ isGitRepo: async () => false, autoCommit: async () => null }));
 
-import { slugify } from '../src/core/vault.js';
+import { parsePage, slugify } from '../src/core/vault.js';
 import { createServer } from '../src/web/server.js';
 
 let seed = 166;
@@ -59,8 +59,8 @@ afterAll(async () => {
 interface Page { path: string; title?: string; details: string; text: string }
 /** Few names, so that pages often share a file name or a title, or one page has the file name of another one's title */
 function page(n: number): Page {
-  const title = pick(['Apple', 'Plan', 'Old plan', 'apple', 'Rust: an intro', undefined]); // the fifth breaks the YAML
-  const lines = [title === undefined ? '' : `title: ${title}`, pick(['', 'type: concept', 'category: concept', 'tags: [fruit]'])].filter(Boolean);
+  const title = pick(['Apple', 'Plan', 'Old plan', 'apple', 'Rust: an intro', undefined, 'A plan so long that it goes on below']); // the fifth breaks the YAML
+  const lines = [title === undefined ? '' : `title: ${title.replace(/^(A plan so long that) (.*)$/, '>-\n  $1\n  $2')}`, pick(['', 'type: concept', 'category: concept', 'tags: [fruit]'])].filter(Boolean);
   const text = [`Text of page ${n}`, ...['title: a line of the text', 'type: a line of the text'].filter(() => random() < 0.3)].join('\n');
   return { path: `${pick(['', 'concepts/', 'entities/', 'sources/web/'])}${pick(['apple', 'plan', 'old-plan', 'apple-copy-'])}.md`,
     title: title?.includes(':') ? undefined : title, details: lines.length > 0 ? `---\n${lines.join('\n')}\n---\n` : '', text: `${text}\n` };
@@ -74,7 +74,7 @@ const files = (): Record<string, string> => Object.fromEntries((readdirSync(wiki
 const CHANGES = {
   delete: ['DELETE', '', undefined], save: ['PUT', '', { content: 'Typed in the editor' }],
   validate: ['PATCH', '/validate', { validation_status: 'verified' }], rename: ['POST', '/rename', { newTitle: 'New name' }],
-  move: ['POST', '/move', { targetCategory: 'moved' }],
+  move: ['POST', '/move', { targetCategory: 'moved' }], details: ['PATCH', '/details', { tags: ['fruit', 'red'], note: 'He said "yes": twice' }],
 } as const;
 
 async function ask(name: string, path: string | undefined, kind: keyof typeof CHANGES): Promise<number> {
@@ -105,13 +105,15 @@ describe('a change asked for one page', () => {
 
     const namesakes = pages.filter((p) => [name, slugify(name)].includes(basename(p.path, '.md')) || nameOf(p).toLowerCase() === name.toLowerCase());
     if (way === 'name alone' && namesakes.length > 1) return status === 409 && inspect(after) === inspect(before);
-    if (status !== 200) return target.details.includes('Rust:') && kind === 'validate' && inspect(after) === inspect(before);
+    if (status !== 200) return target.details.includes('Rust:') && ['validate', 'details'].includes(kind) && inspect(after) === inspect(before);
 
     const place = { rename: join(dirname(target.path), 'new-name.md'), move: join('moved', basename(target.path)) }[kind as string] ?? target.path;
     const { [target.path]: _, ...othersBefore } = before;
     const { [place]: changed, ...others } = after;
     if (inspect(others) !== inspect(othersBefore)) return 'another page changed';
     if (kind === 'delete') return changed === undefined || 'the page is still there';
+    if (kind === 'details' && parsePage(changed ?? '', {}).data['note'] !== CHANGES.details[2].note) return 'the change is not in the details';
+    if (kind === 'rename' && target.title && parsePage(changed ?? '', {}).data['title'] !== 'New name') return 'the new name is not in the details';
     return changed?.endsWith(kind === 'save' ? 'Typed in the editor\n' : target.text) || 'the text changed';
   }));
 

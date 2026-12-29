@@ -97,16 +97,24 @@ function inNoFrame(req: Request, res: Response, next: NextFunction): void {
 function findPages(config: VaultConfig, name: string, path?: unknown): string[] {
   const pages = listWikiPages(config.wikiDir);
   if (typeof path === 'string' && path) return pages.filter((p) => resolve(p) === resolve(config.wikiDir, path));
-  const titled = pages.filter((p) => {
-    try { return readPageToShow(p).title.toLowerCase() === name.toLowerCase(); } catch { return false; }
-  });
+  const titled = pages.filter((p) => hasTitle(p, name));
   const named = pages.filter((p) => [name, slugify(name)].includes(basename(p, '.md')));
   return [...new Set([...titled, ...named])];
+}
+
+function hasTitle(path: string, title: string): boolean {
+  try { return readPageToShow(path).title.toLowerCase() === title.toLowerCase(); } catch { return false; }
 }
 
 /** The page with its details changed. The text below them stays, also a line there that looks like a detail */
 function changeDetails(raw: string, change: (details: string) => string): string {
   return raw.replace(/^---\r?\n[\s\S]*?\r?\n---/, change);
+}
+
+/** The page with another title in its details. A long title goes on in the lines below its first one */
+function withTitle(raw: string, title: string): string {
+  // A JSON string is a valid YAML string; the function keeps a $ in the title as it is
+  return changeDetails(raw, (details) => details.replace(/^title:.*(\r?\n[ \t]+\S.*)*/m, () => `title: ${JSON.stringify(title)}`));
 }
 
 // In-memory cache for /api/graph — invalidated when wiki dir mtime changes
@@ -316,8 +324,9 @@ export function createServer(vaultRoot: string, port: number): void {
         res.status(400).json({ error: 'Missing title or slug' });
         return;
       }
-      if (!/^[a-zA-Z0-9_-]+$/.test(slug)) {
-        res.status(400).json({ error: 'Invalid slug — only alphanumeric, hyphens, and underscores allowed' });
+      // A page can go into a folder of the wiki, as in concepts/moon
+      if (!slug.split('/').every((name) => /^[\p{L}\p{N}_][\p{L}\p{M}\p{N}_ .-]*$/u.test(name))) {
+        res.status(400).json({ error: 'Invalid slug — only letters, digits, hyphens and underscores, with / after a folder' });
         return;
       }
       const dest = join(config.wikiDir, `${slug}.md`);
@@ -329,9 +338,10 @@ export function createServer(vaultRoot: string, port: number): void {
         res.status(409).json({ error: 'Page already exists' });
         return;
       }
-      mkdirSync(config.wikiDir, { recursive: true });
+      mkdirSync(dirname(dest), { recursive: true });
       // A JSON string is a valid YAML string, with quotes and backslashes escaped
-      writeFileSync(dest, content ?? `---\ntitle: ${JSON.stringify(title)}\ntype: page\n---\n\n# ${title}\n`, 'utf-8');
+      const text = content ?? `---\ntitle: ${JSON.stringify(title)}\ntype: page\n---\n\n# ${title}\n`;
+      writeFileSync(dest, withTitle(text, title), 'utf-8'); // a copy of another page comes with that page's title
       res.json({ status: 'created', path: dest, title });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -347,18 +357,21 @@ export function createServer(vaultRoot: string, port: number): void {
         res.status(400).json({ error: 'Missing title' });
         return;
       }
-      const [match] = findPages(config, title, req.query['path']);
+      const found = findPages(config, title, req.query['path']);
+      const [match] = found;
       if (!match) {
         res.status(404).json({ error: 'Page not found' });
         return;
       }
       const page = readPageToShow(match);
+      // All pages with this title, or, when none has it, with this file name. If there are several, the web app asks which one
+      const namesakes = found.filter((p) => hasTitle(p, title) === hasTitle(match, title)).map((p) => relative(config.wikiDir, p));
       // UXO-039: normalize metadata field names for consistent front-end display
       const fm = page.frontmatter as Record<string, unknown>;
       if ('createdAt' in fm && !('created' in fm)) { fm['created'] = fm['createdAt']; delete fm['createdAt']; }
       if ('created_at' in fm && !('created' in fm)) { fm['created'] = fm['created_at']; delete fm['created_at']; }
       if ('type' in fm && !('category' in fm)) { fm['category'] = fm['type']; delete fm['type']; }
-      res.json(page);
+      res.json({ ...page, namesakes });
     } catch (err) {
       res.status(500).json({ error: 'Failed to read page' });
     }
@@ -437,7 +450,8 @@ export function createServer(vaultRoot: string, port: number): void {
       const [match] = findPages(config, title, req.query['path']);
       if (!match) { res.status(404).json({ error: 'Page not found' }); return; }
       const raw = readFileSync(match, 'utf-8');
-      res.json({ raw, path: match, slug: basename(match, '.md') });
+      // The text is what the web editor shows and sends back. Details that cannot be read are part of it, so a save keeps them
+      res.json({ raw, text: readPageToShow(match).content, path: match, slug: basename(match, '.md') });
     } catch (err) {
       res.status(500).json({ error: 'Failed to read raw page' });
     }
@@ -507,6 +521,42 @@ export function createServer(vaultRoot: string, port: number): void {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       res.status(500).json({ error: `Failed to save page: ${msg}` });
+    }
+  });
+
+  // API: change some details (front matter) of a page; null takes one away. The web app sends values, never YAML: written
+  // by hand, a quote or a list on several lines would break the details, and they would end up in the text of the page
+  app.patch('/api/pages/:title/details', async (req, res) => {
+    try {
+      const title = req.params['title'];
+      if (!title) { res.status(400).json({ error: 'Missing title' }); return; }
+
+      const match = pageToChange(req, res, title);
+      if (!match) return;
+
+      const changes = req.body as Record<string, unknown>;
+      const { data, content } = parsePage(readFileSync(match, 'utf-8'), {}); // {}: from the cache, broken details look empty
+      const details: Record<string, unknown> = { ...data, ...changes };
+      for (const [name, value] of Object.entries(changes)) if (value === null) delete details[name];
+
+      const lines = content.split('\n');
+      if (typeof changes['title'] === 'string') {
+        // The heading that repeats the title goes along with it
+        const oldHeading = `# ${readPageToShow(match).title}`;
+        const heading = lines.findIndex((line) => line.trimEnd() === oldHeading);
+        if (heading >= 0) lines[heading] = `# ${changes['title']}`;
+      }
+      writeWikiPage(match, lines.join('\n'), details);
+
+      try {
+        const { autoCommit } = await import('../core/git.js');
+        await autoCommit(config.root, 'manual', `edit details of "${title}"`);
+      } catch { /* git commit is best-effort */ }
+
+      res.json({ status: 'saved', page: readPageToShow(match) });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(500).json({ error: `Failed to save details: ${msg}` });
     }
   });
 
@@ -594,10 +644,7 @@ export function createServer(vaultRoot: string, port: number): void {
       const match = pageToChange(req, res, oldTitle);
       if (!match) return;
 
-      const content = readFileSync(match, 'utf-8');
-      // A JSON string is a valid YAML string; the function keeps a $ in the title as it is
-      const newContent = changeDetails(content, (details) =>
-        details.replace(/^title:\s*["']?.*?["']?\s*$/m, () => `title: ${JSON.stringify(newTitle)}`));
+      const newContent = withTitle(readFileSync(match, 'utf-8'), newTitle);
       const newSlug = slugify(newTitle);
       if (!newSlug) { res.status(400).json({ error: 'Invalid title — produces empty slug' }); return; }
       const newPath = join(match.substring(0, match.lastIndexOf('/')), newSlug + '.md');
@@ -904,7 +951,7 @@ export function createServer(vaultRoot: string, port: number): void {
       if (!q && !filterCategory && !filterTag) { res.json({ results: [] }); return; }
 
       const pages = listWikiPages(config.wikiDir);
-      const results: Array<{ title: string; category: string; tags: string[]; created?: string; wordCount: number; snippet?: string; matchType: string }> = [];
+      const results: Array<{ title: string; path: string; category: string; tags: string[]; created?: string; wordCount: number; snippet?: string; matchType: string }> = [];
 
       for (const pagePath of pages) {
         const page = readPageToShow(pagePath);
@@ -920,7 +967,7 @@ export function createServer(vaultRoot: string, port: number): void {
 
         // If no text query, include all filtered pages
         if (!q) {
-          results.push({ title: page.title, category: category || 'uncategorized', tags, created, wordCount: page.wordCount, matchType: 'filter' });
+          results.push({ title: page.title, path: pagePath, category: category || 'uncategorized', tags, created, wordCount: page.wordCount, matchType: 'filter' });
           if (results.length >= limit) break;
           continue;
         }
@@ -949,7 +996,7 @@ export function createServer(vaultRoot: string, port: number): void {
 
         if (titleMatch || tagMatch || contentMatch) {
           const matchType = titleMatch ? 'title' : tagMatch ? 'tag' : 'content';
-          results.push({ title: page.title, category: category || 'uncategorized', tags, created, wordCount: page.wordCount, snippet, matchType });
+          results.push({ title: page.title, path: pagePath, category: category || 'uncategorized', tags, created, wordCount: page.wordCount, snippet, matchType });
         }
         if (results.length >= limit) break;
       }
@@ -1020,7 +1067,7 @@ export function createServer(vaultRoot: string, port: number): void {
       const targetCategory = ((targetPage.frontmatter['category'] ?? targetPage.frontmatter['type'] ?? '') as string).toLowerCase();
 
       // Score each other page
-      const scored: Array<{ title: string; category: string; score: number; sharedTags: string[]; sharedLinks: string[] }> = [];
+      const scored: Array<{ title: string; path: string; category: string; score: number; sharedTags: string[]; sharedLinks: string[] }> = [];
 
       for (const page of allPages) {
         if (page.title.toLowerCase() === targetTitle.toLowerCase()) continue;
@@ -1043,7 +1090,7 @@ export function createServer(vaultRoot: string, port: number): void {
           const sharedTags = [...targetTags].filter(t => pageTags.has(t));
           const sharedLinks = [...targetLinks].filter(l => pageLinks.has(l));
           const category = (page.frontmatter['category'] as string) ?? (page.frontmatter['type'] as string) ?? 'uncategorized';
-          scored.push({ title: page.title, category, score: Math.round(score * 100) / 100, sharedTags, sharedLinks });
+          scored.push({ title: page.title, path: page.path, category, score: Math.round(score * 100) / 100, sharedTags, sharedLinks });
         }
       }
 
@@ -1319,7 +1366,7 @@ export function createServer(vaultRoot: string, port: number): void {
         const client = new OpenAI({ apiKey });
         const stream = await client.chat.completions.create({
           model: target.model ?? 'gpt-4o',
-          max_tokens: 4096,
+          max_completion_tokens: 4096, // not max_tokens: reasoning models refuse it, as in providers/openai.ts
           stream: true,
           messages: [
             { role: 'system', content: systemPrompt },
@@ -2031,7 +2078,7 @@ export function createServer(vaultRoot: string, port: number): void {
       else previewType = 'binary';
 
       // Find wiki pages that were generated from this raw file
-      const linkedPages: Array<{ title: string; slug: string }> = [];
+      const linkedPages: Array<{ title: string; path: string; slug: string }> = [];
       try {
         const pages = listWikiPages(config.wikiDir);
         for (const pagePath of pages) {
@@ -2040,6 +2087,7 @@ export function createServer(vaultRoot: string, port: number): void {
           if (sources?.some(s => s.includes(decoded) || s.includes(basename(decoded)))) {
             linkedPages.push({
               title: page.title,
+              path: pagePath,
               slug: basename(pagePath, '.md'),
             });
           }
@@ -2170,7 +2218,8 @@ export function createServer(vaultRoot: string, port: number): void {
 
       // Update frontmatter category/type
       const content = changeDetails(readFileSync(destPath, 'utf-8'), (details) =>
-        details.replace(/^type:\s*.+$/m.test(details) ? /^type:\s*.+$/m : /^category:\s*.+$/m, (line) => `${line.split(':')[0]}: ${targetCategory}`));
+        details.replace(/^type:\s*.+$/m.test(details) ? /^type:\s*.+$/m : /^category:\s*.+$/m, (line) =>
+          `${line.split(':')[0]}: ${/^[\w/-]+$/.test(targetCategory) ? targetCategory : JSON.stringify(targetCategory)}`));
       writeFileSync(destPath, content, 'utf-8');
 
       try {
@@ -2701,7 +2750,8 @@ export function createServer(vaultRoot: string, port: number): void {
       'Cache-Control': 'no-cache',
       Connection: 'keep-alive',
     });
-    res.write('data: {"type":"connected"}\n\n');
+    // The page learns which vault answers: after a restart it can be another one, on the same port
+    res.write(`data: ${JSON.stringify({ type: 'connected', vault: config.root })}\n\n`);
 
     const onStep = (event: unknown) => {
       res.write(`data: ${JSON.stringify(event)}\n\n`);

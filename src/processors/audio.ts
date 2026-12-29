@@ -17,7 +17,8 @@ export function isAudioFile(filePath: string): boolean {
   return SUPPORTED_EXTENSIONS.has(extname(filePath).toLowerCase());
 }
 
-export async function processAudio(filePath: string): Promise<AudioResult> {
+/** `local`: the sound stays on this computer, so only the Whisper tool installed here may write it out */
+export async function processAudio(filePath: string, local = false): Promise<AudioResult> {
   const ext = extname(filePath).toLowerCase();
   const title = basename(filePath, ext);
 
@@ -26,13 +27,13 @@ export async function processAudio(filePath: string): Promise<AudioResult> {
   }
 
   // Try OpenAI Whisper API first (recommended)
-  const openaiKey = process.env['OPENAI_API_KEY'];
+  const openaiKey = local ? undefined : process.env['OPENAI_API_KEY'];
   if (openaiKey) {
     return await transcribeWithOpenAIWhisper(filePath, title, openaiKey);
   }
 
   // Try Deepgram API
-  const deepgramKey = process.env['DEEPGRAM_API_KEY'];
+  const deepgramKey = local ? undefined : process.env['DEEPGRAM_API_KEY'];
   if (deepgramKey) {
     return await transcribeWithDeepgram(filePath, title, deepgramKey);
   }
@@ -46,7 +47,9 @@ export async function processAudio(filePath: string): Promise<AudioResult> {
   return {
     title,
     transcript: '',
-    markdown: buildMarkdown(title, filePath, '[Audio file — install Whisper or set DEEPGRAM_API_KEY for transcription]'),
+    markdown: buildMarkdown(title, filePath, local
+      ? '[Audio file — install Whisper for transcription on this computer]'
+      : '[Audio file — install Whisper or set DEEPGRAM_API_KEY for transcription]'),
     sourcePath: filePath,
   };
 }

@@ -201,6 +201,7 @@ function scaffoldVault(root: string, template: string, provider?: string): void 
   const gitignoreBlock =
     [
       '# wikimem — safe to commit: wiki/ and AGENTS.md only',
+      '# In a public repository leave out wiki/log.md too: it holds every question you asked, and where your files are',
       '',
       '# Raw source documents (personal files, PDFs, media — never commit these)',
       'raw/',

@@ -10415,6 +10415,7 @@
                     </div>
                     <select
                       id="query-model"
+                      autocomplete="off"
                       class="settings-select"
                       style="
                         width: auto;
@@ -11976,7 +11977,6 @@
         editing: false,
         editPagePath: null,
         editPageTitle: null,
-        editOriginal: "",
         editTabType: null,
         vimMode: false,
       };
@@ -12019,6 +12019,14 @@
         return r.json();
       }
 
+      /** Sends a change. What the server refused or could not do throws, so that nobody shows a tick for it */
+      async function send(path, init) {
+        const r = await fetch(path, init);
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok || data.error) throw new Error(data.error || `HTTP ${r.status}`);
+        return data;
+      }
+
       // ── UXO-038: Bookmarks (server-side, .wikimem/bookmarks.json) ──
       // In-memory cache so isBookmarked() stays synchronous for tree rendering
       let _bookmarksCache = null;
@@ -12044,12 +12052,12 @@
 
       async function toggleBookmarkTitle(title) {
         const current = await loadBookmarksFromServer();
-        if (current.includes(title)) {
-          await fetch("/api/bookmarks/" + encodeURIComponent(title), { method: "DELETE" });
-          showToast("Removed from bookmarks");
-        } else {
-          await fetch("/api/bookmarks/" + encodeURIComponent(title), { method: "POST" });
-          showToast("Bookmarked");
+        const had = current.includes(title);
+        try {
+          await send("/api/bookmarks/" + encodeURIComponent(title), { method: had ? "DELETE" : "POST" });
+          showToast(had ? "Removed from bookmarks" : "Bookmarked");
+        } catch (err) {
+          showToast("Bookmark not changed: " + err.message);
         }
         await loadBookmarksFromServer();
         renderBookmarks();
@@ -12320,17 +12328,6 @@
           (_, name) =>
             `<a href="#" class="wikilink" data-wikilink="${name}" onclick="event.preventDefault();if(!state.editing)openPage(this.dataset.wikilink)">${name}</a>`,
         );
-      }
-
-      function wireWikilinks(container) {
-        container.querySelectorAll("a.wikilink").forEach((a) => {
-          const target = a.dataset.wikilink || a.textContent;
-          a.dataset.wikilink = target;
-          a.setAttribute(
-            "onclick",
-            "event.preventDefault();if(!state.editing)openPage(this.dataset.wikilink)",
-          );
-        });
       }
 
       function addCopyButtons(container) {
@@ -12703,7 +12700,7 @@
             const summary = file.summary ? esc(file.summary) : "";
             const clickFn =
               file.type === "wiki"
-                ? "openPage(this.dataset.title)"
+                ? "openPage(this.dataset.title,false,this.dataset.path)"
                 : "viewRawFile(this.dataset.path)";
             html += `<div class="folder-view-item" onclick="${clickFn}" data-title="${esc(label)}" data-path="${esc(file.path)}">
               <span class="folder-view-item-icon">${fileIconStr}</span>
@@ -12936,7 +12933,7 @@
       // - Cmd/Ctrl+click: open in a NEW tab, keep current tab active (background).
       // - Shift+click: open in a NEW tab and switch to it (foreground).
       // Middle-click also opens in new tab (browser convention) via auxclick handler below.
-      function handleTreeItemClick(event, titleOrPath, kind) {
+      function handleTreeItemClick(event, titleOrPath, kind, path) {
         try {
           const isMod = event && (event.metaKey || event.ctrlKey);
           const isShift = event && event.shiftKey;
@@ -12946,7 +12943,7 @@
               const prevActive = state.activeTabId;
               // openPage will push a new tab; we restore the previous activeTabId
               // (background tab behavior) unless Shift was held (foreground).
-              const p = openPage(titleOrPath);
+              const p = openPage(titleOrPath, false, path);
               if (isMod && !isShift) {
                 Promise.resolve(p).then(() => {
                   if (prevActive && state.tabs.some((t) => t.id === prevActive)) {
@@ -12955,7 +12952,7 @@
                 });
               }
             } else {
-              openPage(titleOrPath);
+              openPage(titleOrPath, false, path);
             }
           } else {
             if (newTab) {
@@ -13024,7 +13021,7 @@
             // Shift+click also opens a new tab (foreground). Plain click = replace current.
             const click =
               node.type === "wiki"
-                ? "handleTreeItemClick(event,this.dataset.pageTitle,'wiki')"
+                ? "handleTreeItemClick(event,this.dataset.pageTitle,'wiki',this.dataset.pagePath)"
                 : "handleTreeItemClick(event,this.dataset.pagePath,'raw')";
             const starIcon = node.type === "wiki"
               ? `<span class="bookmark-star" style="margin-left:auto;padding:0 4px;opacity:0.4;cursor:pointer;display:flex;align-items:center;flex-shrink:0" title="${isBookmarked(label) ? "Remove bookmark" : "Bookmark"}" onclick="event.stopPropagation();toggleBookmarkTitle(this.closest('.tree-item').dataset.pageTitle)">${isBookmarked(label) ? starFilled : starOutline}</span>`
@@ -13172,8 +13169,10 @@
 
       function activateTab(tabId) {
         state.activeTabId = tabId;
-        if (isViewTab(tabId)) {
-          const vType = viewTypeFromTabId(tabId);
+        const tab = state.tabs.find((t) => t.id === tabId);
+        const shown = tab?.of || tabId; // a duplicate shows what the tab it was made from shows
+        if (isViewTab(shown)) {
+          const vType = viewTypeFromTabId(shown);
           const def = VIEW_TABS[vType];
           if (def) {
             showView(def.viewMode);
@@ -13182,11 +13181,11 @@
             if (vType === "connectors") initConnectorsView();
             if (vType === "observer") loadObserverView();
           }
-        } else if (state.tabs.find((t) => t.id === tabId)?.type === "raw") {
-          if (tabId.startsWith("raw:")) viewRawFile(tabId.slice("raw:".length));
-          else viewDateFolder(tabId.slice("date-folder:".length));
+        } else if (tab?.type === "raw") {
+          if (shown.startsWith("raw:")) viewRawFile(shown.slice("raw:".length));
+          else viewDateFolder(shown.slice("date-folder:".length));
         } else {
-          openPage(tabId, true);
+          openPage(shown, true);
         }
         renderTabs();
       }
@@ -13281,7 +13280,9 @@
             label: "Duplicate Tab",
             action: () => {
               const t = state.tabs[idx];
-              openTab(t.id + "-dup-" + Date.now(), t.title, t.type);
+              const copy = { ...t, id: t.id + "-dup-" + Date.now(), of: t.of || t.id };
+              state.tabs.splice(idx + 1, 0, copy);
+              activateTab(copy.id);
             },
           },
         ];
@@ -13486,7 +13487,41 @@
       }
 
       // ── Open page ──
-      async function openPage(title, fromTab) {
+      /** The page last opened under each title: a tab, a save and a reload go back to it, not to a namesake */
+      const openedPath = new Map();
+
+      /** The page view shows something else now. A title, a button or a detail left there would change the page that was open before */
+      function forgetPage(title) {
+        if (state.editing) exitEditMode(true); // until now a click into that page could open the editor
+        state.editTabType = state.editPagePath = state.editPageTitle = null;
+        const titleEl = document.getElementById("page-title");
+        titleEl.onblur = titleEl.onkeydown = null;
+        titleEl.removeAttribute("contenteditable");
+        titleEl.textContent = title;
+        for (const id of ["page-edit-btn", "page-bookmark-btn", "page-confidence-badge", "page-validation-bar", "page-fact-timeline"]) document.getElementById(id).style.display = "none";
+        for (const id of ["page-meta", "page-toc", "page-outline", "page-encyclopedia-chrome", "page-entity-profile", "page-backlinks"]) document.getElementById(id).innerHTML = "";
+        document.getElementById("page-outline").classList.remove("has-headings");
+        document.getElementById("page-reading-bar").classList.remove("visible");
+      }
+
+      /** The page view with only this text: there is no page to show, or it is not clear which one */
+      function showNoPage(title, html) {
+        showView("page");
+        // BUG-079-215: humanize slug here too.
+        forgetPage(humanizeSlug(title) || title);
+        document.getElementById("page-breadcrumbs").innerHTML = `<span onclick="showView('home')" style="cursor:pointer">Wiki</span><span class="breadcrumb-sep">›</span><span style="color:var(--text-dim)">${esc(title)}</span>`;
+        document.getElementById("page-body").innerHTML = `<div style="padding:48px 0;text-align:center;color:var(--text-muted)">${html}</div>`;
+      }
+
+      /** Opened by guess, a page could take what was meant for its namesake. So the person says which one */
+      function askWhichPage(title, paths, gone) {
+        const why = gone ? `The page you had open as "${esc(title)}" was moved, renamed or deleted. This name leads to:` : `${paths.length} pages are called "${esc(title)}". Which one do you mean?`;
+        const links = paths.map((path) =>
+          `<div style="margin-top:10px"><a class="wikilink" onclick="openPage(this.dataset.title,false,this.dataset.path)" data-title="${esc(title)}" data-path="${esc(path)}">${esc(path)}</a></div>`).join("");
+        showNoPage(title, `<div style="font-size:15px">${why}</div>${links}`);
+      }
+
+      async function openPage(title, fromTab, path) {
         try {
           // BUG-079-218: close any open search/command-palette overlay BEFORE
           // transitioning to the page view. Otherwise the overlay stays open
@@ -13497,7 +13532,12 @@
           showView("page");
           if (state.editing) exitEditMode(true);
           pushRecentPage(title);
-          const page = await api("/api/pages/" + encodeURIComponent(title));
+          const wanted = path || (fromTab && openedPath.get(title));
+          // The remembered page may be gone since: then only the name is left
+          const page = await api(pageUrl(title, wanted)).catch((err) => { if (path || !wanted) throw err; return api(pageUrl(title)).then((p) => ({ ...p, gone: true })); });
+          if (page.gone || page.namesakes.length > 1) return askWhichPage(title, page.namesakes, page.gone);
+          if (state.editing) exitEditMode(true); // as in forgetPage: its text would be saved into this page
+          openedPath.set(title, page.path);
           // BUG-079-215: prefer frontmatter.title; else humanize slug fallback.
           const displayTitle =
             (page.frontmatter && page.frontmatter.title) ||
@@ -13514,8 +13554,11 @@
           showView("page");
 
           document.getElementById("page-edit-btn").style.display = "";
+          document.getElementById("page-bookmark-btn").style.display = "flex";
           updatePageBookmarkBtn(page.title);
           const titleEl = document.getElementById("page-title");
+          titleEl.onblur = null; // a title half typed for the page before is not for this one
+          titleEl.blur();
           titleEl.textContent = displayTitle;
           titleEl.setAttribute("contenteditable", "true");
           titleEl.setAttribute("spellcheck", "false");
@@ -13553,19 +13596,19 @@
           renderConfidenceBadge(fm);
           renderValidationBar(page.title, fm);
 
-          const tags = (fm.tags || [])
+          const tags = detailList(fm.tags)
             .map(
               (t) =>
                 `<span class="meta-tag-chip">${esc(t)}<button class="chip-remove" onclick="event.stopPropagation();removePageTag(this.dataset.title,this.dataset.tag)" data-title="${esc(page.title)}" data-tag="${esc(t)}" title="Remove tag">&times;</button></span>`,
             )
             .join("");
-          const related = (fm.related || [])
+          const related = detailList(fm.related)
             .map((r) => {
               const name = r.replace(/^\[\[|\]\]$/g, "");
               return `<span class="meta-related-editable" onclick="openPage(this.dataset.title)" data-title="${esc(name)}">${esc(name)}<button class="rel-remove" onclick="event.stopPropagation();removePageRelated(this.dataset.title,this.dataset.related)" data-title="${esc(page.title)}" data-related="${esc(r)}" title="Remove related">&times;</button></span>`;
             })
             .join("");
-          const sourcePaths = (fm.sources || [])
+          const sourcePaths = detailList(fm.sources)
             .map((s) => {
               const short = String(s).split("/").slice(-2).join("/");
               return `<span class="meta-source-editable" title="${esc(s)}"><span>${esc(short)}</span><button class="src-remove" onclick="event.stopPropagation();removePageSource(this.dataset.title,this.dataset.source)" data-title="${esc(page.title)}" data-source="${esc(s)}" title="Remove source">&times;</button></span>`;
@@ -13690,7 +13733,7 @@
             const items = backlinks
               .map(
                 (b) =>
-                  `<li><a class="wikilink" onclick="openPage(this.dataset.title)" data-title="${esc(b)}">${esc(b)}</a></li>`,
+                  `<li><a class="wikilink" onclick="openPage(this.dataset.title,false,this.dataset.path)" data-title="${esc(b.title)}" data-path="${esc(b.path)}">${esc(b.title)}</a></li>`,
               )
               .join("");
             const summaryLabel = `Linked mentions · ${backlinks.length}`;
@@ -13713,34 +13756,19 @@
 
           // Async: load similar pages
           loadSimilarPages(page.title);
+          updateReadingBar(page.wordCount);
+          initTocScrollSpy();
         } catch (err) {
           // UXO-031: 404 → offer to create the page
           const is404 = err && (err.status === 404 || (err.message && err.message.includes("404")));
           if (is404) {
-            showView("page");
-            // BUG-079-215: humanize slug for 404 fallback too.
-            document.getElementById("page-title").textContent = humanizeSlug(title) || title;
-            document.getElementById("page-breadcrumbs").innerHTML = `<span onclick="showView('home')" style="cursor:pointer">Wiki</span><span class="breadcrumb-sep">›</span><span style="color:var(--text-dim)">${esc(title)}</span>`;
-            document.getElementById("page-meta").innerHTML = "";
-            document.getElementById("page-toc").innerHTML = "";
-            const outlineEl404 = document.getElementById("page-outline");
-            if (outlineEl404) { outlineEl404.innerHTML = ""; outlineEl404.classList.remove("has-headings"); }
-            const encEl = document.getElementById("page-encyclopedia-chrome");
-            if (encEl) encEl.innerHTML = "";
-            const epEl = document.getElementById("page-entity-profile");
-            if (epEl) epEl.innerHTML = "";
-            const dynMetaEl = document.getElementById("page-dyn-meta");
-            if (dynMetaEl) { dynMetaEl.innerHTML = ""; dynMetaEl.style.display = "none"; }
-            document.getElementById("page-fact-timeline") && (document.getElementById("page-fact-timeline").style.display = "none");
-            document.getElementById("page-backlinks") && (document.getElementById("page-backlinks").style.display = "none");
-            document.getElementById("page-edit-btn").style.display = "none";
-            const body = document.getElementById("page-body");
-            body.innerHTML = `<div style="padding:48px 0;text-align:center;color:var(--text-muted)">
+            showNoPage(title, `
               <div style="font-size:15px;margin-bottom:16px">Page <strong style="color:var(--text)">"${esc(title)}"</strong> doesn't exist yet.</div>
-              <button class="btn-primary" onclick="createMissingPage(this.dataset.title)" data-title="${esc(title)}">Create "${esc(title)}"</button>
-            </div>`;
+              <button class="btn-primary" onclick="createMissingPage(this.dataset.title)" data-title="${esc(title)}">Create "${esc(title)}"</button>`);
           } else {
             console.error("Failed to open page:", err);
+            // Not half a page: the text of the page before would stand under this name
+            showNoPage(title, esc(`"${title}" could not be shown: ${err.message}`));
           }
         }
       }
@@ -13750,22 +13778,17 @@
         const today = new Date().toISOString().split("T")[0];
         const tpl = `---\ntitle: ${JSON.stringify(title)}\ntype: concept\ncreated: "${today}"\nupdated: "${today}"\ntags: []\nsources: []\nrelated: []\nsummary: ""\n---\n\n# ${title}\n\nWrite your content here...\n`;
         try {
-          const res = await fetch("/api/pages", {
+          const { path } = await send("/api/pages", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ title, slug, content: tpl }),
           });
-          const data = await res.json();
-          if (data.error) {
-            showToast("Error: " + data.error);
-            return;
-          }
           await loadTree();
           await loadHome();
-          await openPage(title);
-          enterEditMode(tpl);
+          await openPage(title, false, path);
+          if (state.editPagePath === path) activateWysiwyg();
         } catch (e) {
-          showToast("Failed to create page");
+          showToast("Failed to create page: " + e.message);
         }
       }
 
@@ -13872,7 +13895,7 @@
           list.innerHTML = similar
             .map(
               (p) =>
-                `<span class="backlink-item" onclick="openPage(this.dataset.title)" data-title="${esc(p.title)}">${esc(p.title)}</span>`
+                `<span class="backlink-item" onclick="openPage(this.dataset.title,false,this.dataset.path)" data-title="${esc(p.title)}" data-path="${esc(p.path)}">${esc(p.title)}</span>`
             )
             .join("");
           section.style.display = "";
@@ -13887,8 +13910,7 @@
             p.wikilinks.some(
               (l) => l.toLowerCase() === title.toLowerCase() || l === title,
             ),
-          )
-          .map((p) => p.title);
+          );
       }
 
       async function viewRawFile(filepath) {
@@ -13900,14 +13922,10 @@
           const filename = filepath.split("/").pop() || filepath;
 
           openTab("raw:" + filepath, filename, "raw");
+          forgetPage(filename);
           state.editTabType = "raw";
           showView("page");
 
-          document.getElementById("page-edit-btn").style.display = "none";
-          document.getElementById("page-confidence-badge").style.display =
-            "none";
-          document.getElementById("page-validation-bar").style.display = "none";
-          document.getElementById("page-title").textContent = filename;
           const rawParts = filepath.split("/").filter(Boolean);
           let rawBc = `<span onclick="showView('home')" style="cursor:pointer">home</span><span class="breadcrumb-sep">›</span><span>raw</span>`;
           for (let i = 0; i < rawParts.length - 1; i++) {
@@ -13954,13 +13972,6 @@
           const sizeStr = formatBytes(meta.size || 0);
           document.getElementById("page-meta").innerHTML =
             `<span class="meta-badge meta-type">${typeLabel}</span><span class="meta-badge">${sizeStr}</span>`;
-          document.getElementById("page-toc").innerHTML = "";
-          const outlineRawEl = document.getElementById("page-outline");
-          if (outlineRawEl) { outlineRawEl.innerHTML = ""; outlineRawEl.classList.remove("has-headings"); }
-          const enc = document.getElementById("page-encyclopedia-chrome");
-          if (enc) enc.innerHTML = "";
-          const entityProf = document.getElementById("page-entity-profile");
-          if (entityProf) entityProf.innerHTML = "";
 
           const body = document.getElementById("page-body");
           let html = "";
@@ -14063,7 +14074,7 @@
             const linksHtml = meta.linkedWikiPages
               .map(
                 (p) =>
-                  `<a onclick="openPage(this.dataset.title)" data-title="${esc(p.title)}">${esc(p.title)}</a>`,
+                  `<a onclick="openPage(this.dataset.title,false,this.dataset.path)" data-title="${esc(p.title)}" data-path="${esc(p.path)}">${esc(p.title)}</a>`,
               )
               .join("");
             document.getElementById("page-backlinks").innerHTML =
@@ -14086,6 +14097,7 @@
           if (state.editing) exitEditMode(true);
 
           openTab("date-folder:" + date, date, "raw");
+          forgetPage(date);
           state.editTabType = "raw";
 
           // Breadcrumb
@@ -14097,7 +14109,6 @@
           showView("page");
           const body = document.getElementById("page-body");
           body.innerHTML = `<div style="padding:32px 0;text-align:center;color:var(--text-muted)">Loading…</div>`;
-          document.getElementById("page-backlinks").innerHTML = "";
 
           const data = await api(
             "/api/raw/date-summary?date=" + encodeURIComponent(date),
@@ -14310,6 +14321,23 @@
           filter: ["code"],
           replacement: (content) => "`" + content + "`",
         });
+        // The page shows struck words, tasks and tables, but Turndown cannot write them: a word typed next to them would undo them
+        _td.addRule("struck", { filter: ["del", "s"], replacement: (content) => `~~${content}~~` });
+        _td.addRule("task", {
+          filter: (node) => node.nodeName === "INPUT",
+          replacement: (_, node) => (node.checked ? "[x]" : "[ ]"),
+        });
+        _td.addRule("table", {
+          filter: "table",
+          replacement: (_, table) => {
+            const line = (cells) => `| ${cells.join(" | ")} |`;
+            const rows = [...table.rows].map((row) =>
+              line([...row.cells].map((cell) => _td.turndown(cell).replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|"))));
+            const align = { left: ":--", center: ":-:", right: "--:" };
+            rows.splice(1, 0, line([...table.rows[0].cells].map((cell) => align[cell.align] || "---")));
+            return "\n\n" + rows.join("\n") + "\n\n";
+          },
+        });
       }
 
       // UXO-032: Single-click on page body → activate WYSIWYG edit
@@ -14320,34 +14348,65 @@
         activateWysiwyg();
       });
 
+      /** The editor shows the text of the file itself. The view leaves out the heading and the first lines of a concept and adds references: saved from there, the page would lose the one and gain the other */
+      function showText(body, text) {
+        body.replaceChildren(...marked.lexer(text).map((token) => {
+          const part = document.createElement("div");
+          part.innerHTML = renderWikilinks(cleanHtml(marked.parser([token])));
+          part._shown = part.innerHTML;
+          part._markdown = token.raw;
+          return part;
+        }));
+      }
+
+      /** The text after the edit. A part that nobody touched goes back as it stands in the file: made from HTML again, it could lose its form */
+      function editedText(body) {
+        const pieces = [];
+        for (const part of body.childNodes) {
+          if (part._markdown !== undefined && part._shown === part.innerHTML) pieces.push(part._markdown);
+          else {
+            // Neighbours are read together: a bold word between two others is no paragraph of its own
+            if (typeof pieces.at(-1) !== "object") pieces.push(document.createElement("div"));
+            pieces.at(-1).append(part.cloneNode(true));
+          }
+        }
+        let text = "";
+        for (const piece of pieces) {
+          if (typeof piece === "object") text = text.trimEnd() + "\n\n" + _td.turndown(piece) + "\n\n";
+          else text += text.endsWith("\n\n") ? piece.replace(/^\n+/, "") : piece;
+        }
+        return text.replace(/^\n+|\n+$/g, "\n");
+      }
+
       async function activateWysiwyg() {
         const title = state.activeTabId;
+        const path = state.editPagePath;
         if (!title || state.editTabType !== "wiki" || state.editing) return;
-
-        // Fetch the raw markdown source
-        let rawMd = "";
-        let pageSlug = title;
-        try {
-          const r = await fetch(pageUrl(title, state.editPagePath, "/raw"));
-          if (!r.ok) throw new Error("HTTP " + r.status);
-          const data = await r.json();
-          rawMd = data.raw || "";
-          pageSlug = data.slug || title;
-        } catch (err) {
-          console.warn("Could not load page source for editing:", err);
-          if (typeof showToast === "function")
-            showToast("Could not load source — edit cancelled");
+        if (!_td || typeof marked === "undefined") {
+          showToast("The editor did not load. Is this computer offline?");
           return;
         }
 
+        // Fetch the raw markdown source
+        let source;
+        try {
+          source = await api(pageUrl(title, path, "/raw"));
+        } catch (err) {
+          console.warn("Could not load page source for editing:", err);
+          showToast("Could not load source — edit cancelled");
+          return;
+        }
+        // Another page was opened meanwhile, or a second click came first
+        if (state.editing || state.editPagePath !== path) return;
+
         state.editing = true;
-        state.editOriginal = rawMd;
-        state.editPageSlug = pageSlug;
+        state.editPageSlug = source.slug;
         state.wysiwygDirty = false;
 
         document.getElementById("page-view")?.classList.add("wiki-editing");
 
         const body = document.getElementById("page-body");
+        showText(body, source.text);
         body.contentEditable = "true";
         body.classList.add("editing-hint-hidden");
         body.focus();
@@ -14468,42 +14527,27 @@
         if (state.wysiwygDirty) {
           if (!confirm("Discard unsaved changes?")) return;
         }
-        // Restore original rendered content
-        const body = document.getElementById("page-body");
         deactivateWysiwyg();
-        if (state.editOriginal) {
-          body.innerHTML = renderMarkdown(state.editOriginal);
-          wireWikilinks(body);
-        }
+        // Back to the view of the page as it was saved last
+        if (state.viewMode === "page") openPage(state.activeTabId, true);
       }
 
       async function saveWysiwyg() {
         const title = state.activeTabId;
-        if (!title) return;
+        if (!title || !state.editing) return;
 
         const body = document.getElementById("page-body");
         const saveBtn = document.getElementById("wysiwyg-save-btn");
         saveBtn.disabled = true;
         saveBtn.textContent = "Saving…";
 
-        // Convert HTML → Markdown using Turndown
-        let content = "";
-        if (_td) {
-          content = _td.turndown(body.innerHTML);
-        } else {
-          // Fallback: use raw markdown if Turndown failed to load
-          content = state.editOriginal || "";
-        }
-
         try {
           const slug = state.editPageSlug || title;
-          const res = await fetch(pageUrl(slug, state.editPagePath), {
+          await send(pageUrl(slug, state.editPagePath), {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ content }),
+            body: JSON.stringify({ content: editedText(body) }),
           });
-          const data = await res.json();
-          if (data.error) throw new Error(data.error);
 
           deactivateWysiwyg();
           showToast("✓ Saved");
@@ -14518,22 +14562,6 @@
           saveBtn.disabled = false;
           saveBtn.textContent = "Save";
         }
-      }
-
-      // For new note creation — still uses a temp markdown string
-      async function enterEditMode(rawContent) {
-        // New-note flow: render markdown and immediately enter wysiwyg
-        const title = state.activeTabId;
-        if (!title || state.editTabType !== "wiki") return;
-
-        if (rawContent !== undefined) {
-          const body = document.getElementById("page-body");
-          body.innerHTML = renderMarkdown(rawContent);
-          wireWikilinks(body);
-          state.editOriginal = rawContent;
-          state.editPageSlug = title;
-        }
-        activateWysiwyg();
       }
 
       function toggleEditMode() {
@@ -14596,7 +14624,7 @@
             {
               label: "Open in New Tab",
               icon: "↗",
-              action: () => openPage(title),
+              action: () => openPage(title, false, path),
             },
             {
               label: isBookmarked(title) ? "Remove Bookmark" : "Add Bookmark",
@@ -14781,20 +14809,20 @@
       async function duplicateFile(title, path, type) {
         const newTitle = title + " (copy)";
         try {
-          const data = await fetch(pageUrl(title, path, "/raw")).then((r) => r.json());
-          const res = await fetch("/api/pages", {
+          const data = await api(pageUrl(title, path, "/raw"));
+          await send("/api/pages", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               title: newTitle,
-              slug: newTitle.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
-              content: data.raw || "",
+              slug: fileNameFor(newTitle),
+              content: data.raw,
             }),
           });
           showToast("✓ Duplicated");
           loadTree();
-        } catch {
-          showToast("Duplicate failed");
+        } catch (e) {
+          showToast("Duplicate failed: " + e.message);
         }
       }
 
@@ -14855,14 +14883,15 @@
         }
       }
 
+      /** The file name of a new page: the letters and digits of its title, in any script */
+      function fileNameFor(title) {
+        return title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "") || "note";
+      }
+
       async function createNoteInFolder(folderPath) {
         const title = await showInputModal("New Note", "Note title", "", "Create");
         if (!title || !title.trim()) return;
-        const slug = title
-          .trim()
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, "-")
-          .replace(/^-|-$/g, "");
+        const slug = fileNameFor(title);
         try {
           const res = await fetch("/api/pages", {
             method: "POST",
@@ -14879,7 +14908,7 @@
           }
           showToast("✓ Note created");
           loadTree();
-          openPage(title.trim());
+          openPage(title.trim(), false, data.path);
         } catch {
           showToast("Create note failed");
         }
@@ -14925,102 +14954,32 @@
         }
       }
 
-      async function fetchPageRaw(title) {
-        const data = await fetch(pageUrl(title, state.editPagePath, "/raw")).then((r) => r.json());
-        return { raw: data.raw || "", path: data.path }; // another page may be open by the time it is saved
+      // The details of a page go to the server as values, and the server writes the YAML. Put together here, a quote or a list on several lines would break them
+      async function fetchPageDetails(title, opened = state.editPagePath) {
+        const { frontmatter, path } = await api(pageUrl(title, opened));
+        return { details: frontmatter, path }; // another page may be open by the time it is saved
       }
 
-      function parseFrontmatterBounds(raw) {
-        const m = raw.match(/^---\n([\s\S]*?)\n---/);
-        if (!m) return null;
-        return {
-          start: 4,
-          end: 4 + m[1].length,
-          yaml: m[1],
-          body: raw.slice(m[0].length),
-        };
-      }
-
-      function updateYamlField(yaml, key, value) {
-        const lineRe = new RegExp("^" + key + ":\\s*.*$", "m");
-        if (lineRe.test(yaml)) {
-          return yaml.replace(lineRe, `${key}: ${value}`);
-        }
-        return yaml + "\n" + `${key}: ${value}`;
-      }
-
-      function removeYamlField(yaml, key) {
-        return yaml.replace(new RegExp("^" + key + ":.*\\n?", "m"), "");
-      }
-
-      function getYamlTags(yaml) {
-        const m = yaml.match(/^tags:\s*\[([^\]]*)\]/m);
-        if (!m) return [];
-        return m[1]
-          ? m[1]
-              .split(",")
-              .map((t) => t.trim().replace(/^"|"$/g, "").trim())
-              .filter(Boolean)
-          : [];
-      }
-
-      function setYamlTags(yaml, tags) {
-        const line = `tags: [${tags.map((t) => `"${t}"`).join(", ")}]`;
-        if (/^tags:\s*\[/m.test(yaml))
-          return yaml.replace(/^tags:\s*\[[^\]]*\]/m, line);
-        return yaml + "\n" + line;
-      }
-
-      async function saveRawAndRefresh(title, raw, path) {
-        await fetch(pageUrl(title, path), {
-          method: "PUT",
+      /** Changes some details of a page (null takes one away) and shows the page again, unless another one was opened meanwhile */
+      async function savePageDetails(title, changes, path) {
+        await send(pageUrl(title, path, "/details"), {
+          method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ content: raw }),
+          body: JSON.stringify(changes),
         });
-        await openPage(title, true);
+        if (state.editPagePath === path) await openPage(changes.title || title, true, path);
       }
 
-      async function updatePageFrontmatter(title, field, value) {
-        try {
-          const { raw, path } = await fetchPageRaw(title);
-          const bounds = parseFrontmatterBounds(raw);
-          if (!bounds) {
-            showToast("No frontmatter found");
-            return;
-          }
-          let newYaml = bounds.yaml;
-          if (Array.isArray(value)) {
-            if (field === "tags") newYaml = setYamlTags(newYaml, value);
-            else if (field === "sources")
-              newYaml = setYamlSources(newYaml, value);
-            else if (field === "related")
-              newYaml = setYamlRelated(newYaml, value);
-            else
-              newYaml = updateYamlField(
-                newYaml,
-                field,
-                `[${value.map((v) => `"${v}"`).join(", ")}]`,
-              );
-          } else if (value === null || value === undefined) {
-            newYaml = removeYamlField(newYaml, field);
-          } else {
-            const formatted = /^\d{4}-\d{2}-\d{2}/.test(String(value))
-              ? `"${value}"`
-              : /^[{\[]/.test(String(value))
-                ? String(value)
-                : field === "type"
-                  ? String(value)
-                  : `"${value}"`;
-            newYaml = updateYamlField(newYaml, field, formatted);
-          }
-          const newRaw = "---\n" + newYaml + "\n---" + bounds.body;
-          await saveRawAndRefresh(title, newRaw, path);
-          flashConfirmMeta();
-          showToast("✓ Updated " + field);
-        } catch (e) {
-          console.error("updatePageFrontmatter:", e);
-          showToast("Failed to update " + field);
-        }
+      /** A detail that can hold several things. One alone may stand there without a list */
+      function detailList(value) {
+        return [].concat(value || []).map(String);
+      }
+
+      /** What was typed for a detail, as the kind of value that it had: a list stays a list, a number stays a number */
+      function typedDetail(text, old) {
+        const list = /^\[(?!\[)(.*)\]$/.exec(text);
+        if (list || Array.isArray(old)) return (list ? list[1] : text).split(",").map((v) => v.trim().replace(/^"(.*)"$/, "$1")).filter(Boolean);
+        return typeof old === "number" && text && !isNaN(text) ? Number(text) : text;
       }
 
       async function commitTitleEdit(el, originalTitle) {
@@ -15029,36 +14988,15 @@
           el.textContent = originalTitle;
           return;
         }
+        const path = state.editPagePath;
         try {
-          const { raw, path } = await fetchPageRaw(originalTitle);
-          const bounds = parseFrontmatterBounds(raw);
-          if (!bounds) return;
-          const newYaml = updateYamlField(
-            bounds.yaml,
-            "title",
-            `"${newTitle}"`,
-          );
-          let body = bounds.body;
-          const headingRe = new RegExp(
-            "^(\\s*#\\s+)" +
-              originalTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") +
-              "\\s*$",
-            "m",
-          );
-          body = body.replace(headingRe, `$1${newTitle}`);
-          const newRaw = "---\n" + newYaml + "\n---" + body;
-          await fetch(pageUrl(originalTitle, path), {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ content: newRaw }),
-          });
+          await savePageDetails(originalTitle, { title: newTitle }, path);
           showToast("✓ Title updated");
           loadTree();
           loadHome();
-          await openPage(newTitle, true);
         } catch (e) {
-          el.textContent = originalTitle;
-          showToast("Failed to rename");
+          if (state.editPagePath === path) el.textContent = originalTitle;
+          showToast("Failed to rename: " + e.message);
         }
       }
 
@@ -15127,40 +15065,28 @@
 
       async function removePageTag(title, tag) {
         try {
-          const { raw, path } = await fetchPageRaw(title);
-          const bounds = parseFrontmatterBounds(raw);
-          if (!bounds) return;
-          let tags = getYamlTags(bounds.yaml);
-          tags = tags.filter((t) => t !== tag);
-          const newYaml = tags.length
-            ? setYamlTags(bounds.yaml, tags)
-            : removeYamlField(bounds.yaml, "tags");
-          const newRaw = "---\n" + newYaml + "\n---" + bounds.body;
-          await saveRawAndRefresh(title, newRaw, path);
+          const { details, path } = await fetchPageDetails(title);
+          const tags = detailList(details.tags).filter((t) => t !== tag);
+          await savePageDetails(title, { tags: tags.length ? tags : null }, path);
           showToast("✓ Tag removed");
         } catch (e) {
-          showToast("Failed to remove tag");
+          showToast("Failed to remove tag: " + e.message);
         }
       }
 
       async function addPageTag(title, tag) {
         if (!tag || !tag.trim()) return;
         try {
-          const { raw, path } = await fetchPageRaw(title);
-          const bounds = parseFrontmatterBounds(raw);
-          if (!bounds) return;
-          let tags = getYamlTags(bounds.yaml);
+          const { details, path } = await fetchPageDetails(title);
+          const tags = detailList(details.tags);
           if (tags.includes(tag.trim())) {
             showToast("Tag already exists");
             return;
           }
-          tags.push(tag.trim());
-          const newYaml = setYamlTags(bounds.yaml, tags);
-          const newRaw = "---\n" + newYaml + "\n---" + bounds.body;
-          await saveRawAndRefresh(title, newRaw, path);
+          await savePageDetails(title, { tags: [...tags, tag.trim()] }, path);
           showToast("✓ Tag added");
         } catch (e) {
-          showToast("Failed to add tag");
+          showToast("Failed to add tag: " + e.message);
         }
       }
 
@@ -15201,6 +15127,7 @@
       function startEditProperty(el, title, key) {
         if (el.querySelector("input")) return;
         const current = el.textContent;
+        const path = state.editPagePath; // the field can lose the focus because another page took its place
         const input = document.createElement("input");
         input.className = "meta-val-input";
         input.value = current;
@@ -15210,7 +15137,7 @@
             el.textContent = current;
             return;
           }
-          await updatePageProperty(title, key, v);
+          await updatePageProperty(title, key, v, path);
         };
         input.addEventListener("keydown", (e) => {
           if (e.key === "Enter") {
@@ -15228,22 +15155,13 @@
         input.select();
       }
 
-      async function updatePageProperty(title, key, value) {
+      async function updatePageProperty(title, key, value, opened) {
         try {
-          const { raw, path } = await fetchPageRaw(title);
-          const bounds = parseFrontmatterBounds(raw);
-          if (!bounds) return;
-          const formatted = /^\d{4}-\d{2}-\d{2}/.test(value)
-            ? `"${value}"`
-            : /^[{\[]/.test(value)
-              ? value
-              : `"${value}"`;
-          const newYaml = updateYamlField(bounds.yaml, key, formatted);
-          const newRaw = "---\n" + newYaml + "\n---" + bounds.body;
-          await saveRawAndRefresh(title, newRaw, path);
+          const { details, path } = await fetchPageDetails(title, opened);
+          await savePageDetails(title, { [key]: typedDetail(value, details[key]) }, path);
           showToast("✓ Updated " + key);
         } catch (e) {
-          showToast("Failed to update property");
+          showToast("Failed to update property: " + e.message);
         }
       }
 
@@ -15297,61 +15215,11 @@
           return;
         }
         try {
-          const { raw, path } = await fetchPageRaw(title);
-          const bounds = parseFrontmatterBounds(raw);
-          if (!bounds) return;
-          let formatted;
-          if (type === "list")
-            formatted = `[${val
-              .split(",")
-              .map((v) => `"${v.trim()}"`)
-              .join(", ")}]`;
-          else if (type === "date") formatted = `"${val}"`;
-          else if (type === "url") formatted = `"${val}"`;
-          else formatted = `"${val}"`;
-          const newYaml = updateYamlField(bounds.yaml, name, formatted);
-          const newRaw = "---\n" + newYaml + "\n---" + bounds.body;
-          await saveRawAndRefresh(title, newRaw, path);
+          await savePageDetails(title, { [name]: type === "list" ? typedDetail(val, []) : val }, state.editPagePath);
           showToast("✓ Added " + name);
         } catch (e) {
-          showToast("Failed to add property");
+          showToast("Failed to add property: " + e.message);
         }
-      }
-
-      // ── YAML helpers for sources ──
-      function getYamlSources(yaml) {
-        const m = yaml.match(/^sources:\s*\[([\s\S]*?)\]/m);
-        if (!m) return [];
-        return m[1]
-          ? m[1]
-              .split(",")
-              .map((t) => t.trim().replace(/^"|"$/g, "").trim())
-              .filter(Boolean)
-          : [];
-      }
-      function setYamlSources(yaml, sources) {
-        const line = `sources: [${sources.map((s) => `"${s}"`).join(", ")}]`;
-        if (/^sources:\s*\[/m.test(yaml))
-          return yaml.replace(/^sources:\s*\[[\s\S]*?\]/m, line);
-        return yaml + "\n" + line;
-      }
-
-      // ── YAML helpers for related ──
-      function getYamlRelated(yaml) {
-        const m = yaml.match(/^related:\s*\[([\s\S]*?)\]/m);
-        if (!m) return [];
-        return m[1]
-          ? m[1]
-              .split(",")
-              .map((t) => t.trim().replace(/^"|"$/g, "").trim())
-              .filter(Boolean)
-          : [];
-      }
-      function setYamlRelated(yaml, related) {
-        const line = `related: [${related.map((r) => `"${r}"`).join(", ")}]`;
-        if (/^related:\s*\[/m.test(yaml))
-          return yaml.replace(/^related:\s*\[[\s\S]*?\]/m, line);
-        return yaml + "\n" + line;
       }
 
       function flashConfirmMeta() {
@@ -15366,42 +15234,30 @@
       // ── Source CRUD ──
       async function removePageSource(title, source) {
         try {
-          const { raw, path } = await fetchPageRaw(title);
-          const bounds = parseFrontmatterBounds(raw);
-          if (!bounds) return;
-          let sources = getYamlSources(bounds.yaml);
-          sources = sources.filter((s) => s !== source);
-          const newYaml = sources.length
-            ? setYamlSources(bounds.yaml, sources)
-            : removeYamlField(bounds.yaml, "sources");
-          const newRaw = "---\n" + newYaml + "\n---" + bounds.body;
-          await saveRawAndRefresh(title, newRaw, path);
+          const { details, path } = await fetchPageDetails(title);
+          const sources = detailList(details.sources).filter((s) => s !== source);
+          await savePageDetails(title, { sources: sources.length ? sources : null }, path);
           flashConfirmMeta();
           showToast("✓ Source removed");
         } catch (e) {
-          showToast("Failed to remove source");
+          showToast("Failed to remove source: " + e.message);
         }
       }
 
       async function addPageSource(title, source) {
         if (!source || !source.trim()) return;
         try {
-          const { raw, path } = await fetchPageRaw(title);
-          const bounds = parseFrontmatterBounds(raw);
-          if (!bounds) return;
-          let sources = getYamlSources(bounds.yaml);
+          const { details, path } = await fetchPageDetails(title);
+          const sources = detailList(details.sources);
           if (sources.includes(source.trim())) {
             showToast("Source already exists");
             return;
           }
-          sources.push(source.trim());
-          const newYaml = setYamlSources(bounds.yaml, sources);
-          const newRaw = "---\n" + newYaml + "\n---" + bounds.body;
-          await saveRawAndRefresh(title, newRaw, path);
+          await savePageDetails(title, { sources: [...sources, source.trim()] }, path);
           flashConfirmMeta();
           showToast("✓ Source added");
         } catch (e) {
-          showToast("Failed to add source");
+          showToast("Failed to add source: " + e.message);
         }
       }
 
@@ -15437,30 +15293,21 @@
       // ── Related CRUD ──
       async function removePageRelated(title, related) {
         try {
-          const { raw, path } = await fetchPageRaw(title);
-          const bounds = parseFrontmatterBounds(raw);
-          if (!bounds) return;
-          let rels = getYamlRelated(bounds.yaml);
-          rels = rels.filter((r) => r !== related);
-          const newYaml = rels.length
-            ? setYamlRelated(bounds.yaml, rels)
-            : removeYamlField(bounds.yaml, "related");
-          const newRaw = "---\n" + newYaml + "\n---" + bounds.body;
-          await saveRawAndRefresh(title, newRaw, path);
+          const { details, path } = await fetchPageDetails(title);
+          const rels = detailList(details.related).filter((r) => r !== related);
+          await savePageDetails(title, { related: rels.length ? rels : null }, path);
           flashConfirmMeta();
           showToast("✓ Related removed");
         } catch (e) {
-          showToast("Failed to remove related");
+          showToast("Failed to remove related: " + e.message);
         }
       }
 
       async function addPageRelated(title, related) {
         if (!related || !related.trim()) return;
         try {
-          const { raw, path } = await fetchPageRaw(title);
-          const bounds = parseFrontmatterBounds(raw);
-          if (!bounds) return;
-          let rels = getYamlRelated(bounds.yaml);
+          const { details, path } = await fetchPageDetails(title);
+          const rels = detailList(details.related);
           const wrapped = related.startsWith("[[")
             ? related
             : `[[${related.trim()}]]`;
@@ -15468,14 +15315,11 @@
             showToast("Already linked");
             return;
           }
-          rels.push(wrapped);
-          const newYaml = setYamlRelated(bounds.yaml, rels);
-          const newRaw = "---\n" + newYaml + "\n---" + bounds.body;
-          await saveRawAndRefresh(title, newRaw, path);
+          await savePageDetails(title, { related: [...rels, wrapped] }, path);
           flashConfirmMeta();
           showToast("✓ Related added");
         } catch (e) {
-          showToast("Failed to add related");
+          showToast("Failed to add related: " + e.message);
         }
       }
 
@@ -15569,16 +15413,11 @@
       // ── Type change ──
       async function changePageType(title, newType) {
         try {
-          const { raw, path } = await fetchPageRaw(title);
-          const bounds = parseFrontmatterBounds(raw);
-          if (!bounds) return;
-          const newYaml = updateYamlField(bounds.yaml, "type", newType);
-          const newRaw = "---\n" + newYaml + "\n---" + bounds.body;
-          await saveRawAndRefresh(title, newRaw, path);
+          await savePageDetails(title, { type: newType }, state.editPagePath);
           flashConfirmMeta();
           showToast("✓ Type changed to " + newType);
         } catch (e) {
-          showToast("Failed to change type");
+          showToast("Failed to change type: " + e.message);
         }
       }
 
@@ -15905,6 +15744,7 @@
       let gitDropdownOpen = false;
       async function loadGitBadge() {
         const badge = document.getElementById("git-status-badge");
+        if (!badge) return; // this page has no such badge
         try {
           const status = await api("/api/git/status");
           if (!status.initialized) {
@@ -16217,10 +16057,7 @@
         btn.disabled = true;
         btn.textContent = "Migrating…";
         try {
-          const res = await fetch("/api/git/migrate-history", {
-            method: "POST",
-          });
-          const result = await res.json();
+          const result = await send("/api/git/migrate-history", { method: "POST" });
           showToast(result.message || "Migration complete");
           document.getElementById("history-migrate-banner").style.display =
             "none";
@@ -17225,7 +17062,7 @@
       async function saveGeneralSettings() {
         const s = document.getElementById("general-status");
         try {
-          await fetch("/api/config", {
+          await send("/api/config", {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -17236,9 +17073,9 @@
           s.className = "settings-status ok";
           s.textContent = "✓ Saved";
           setTimeout(() => (s.textContent = ""), 2000);
-        } catch {
+        } catch (e) {
           s.className = "settings-status err";
-          s.textContent = "✗ Failed";
+          s.textContent = "✗ Failed: " + e.message;
         }
       }
 
@@ -17277,12 +17114,8 @@
         if (overlay) overlay.style.display = "flex";
         try {
           const [ra, rb] = await Promise.all([
-            fetch("/api/pages/" + encodeURIComponent(titleA) + "/raw").then(
-              (r) => r.json(),
-            ),
-            fetch("/api/pages/" + encodeURIComponent(titleB) + "/raw").then(
-              (r) => r.json(),
-            ),
+            api(pageUrl(titleA, c.pageA, "/raw")),
+            api(pageUrl(titleB, c.pageB, "/raw")),
           ]);
           document.getElementById("cx-body-a").textContent = stripFrontmatter(
             ra.raw || "",
@@ -17559,20 +17392,23 @@
       applyAppearance(loadAppearancePrefs());
 
       async function saveAutoSetting(automation, key, value) {
+        const s = document.getElementById("automations-status");
         try {
-          await fetch("/api/automations/settings", {
+          await send("/api/automations/settings", {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ automation, key, value }),
           });
-          const s = document.getElementById("automations-status");
           if (s) {
             s.className = "settings-status ok";
             s.textContent = "✓ Saved";
             setTimeout(() => (s.textContent = ""), 2000);
           }
         } catch (e) {
-          /* backend not wired yet */
+          if (s) {
+            s.className = "settings-status err";
+            s.textContent = "✗ Not saved: " + e.message;
+          }
         }
       }
 
@@ -17588,12 +17424,11 @@
           lastEl.textContent = "⟳ Running…";
         }
         try {
-          const res = await fetch(endpoint, {
+          const result = await send(endpoint, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: "{}",
           });
-          const result = await res.json();
           if (lastEl) {
             lastEl.textContent = "Last run: just now";
           }
@@ -17614,7 +17449,7 @@
           }
         } catch (e) {
           if (lastEl) {
-            lastEl.textContent = "✗ Failed to start";
+            lastEl.textContent = "✗ Failed: " + e.message;
           }
         }
       }
@@ -17629,12 +17464,11 @@
           const model = modelSel ? modelSel.value : "";
           const body = { autoImprove: true, maxImprovements: 3 };
           if (model) body.model = model;
-          const res = await fetch("/api/observer/run", {
+          const result = await send("/api/observer/run", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(body),
           });
-          const result = await res.json();
           if (lastEl) {
             lastEl.textContent = "Last run: just now";
           }
@@ -17890,7 +17724,7 @@
       async function savePipelineConfig() {
         const s = document.getElementById("automations-status");
         try {
-          await fetch("/api/pipeline/config", {
+          await send("/api/pipeline/config", {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -17903,10 +17737,10 @@
             s.textContent = "✓ Pipeline saved";
             setTimeout(() => (s.textContent = ""), 2000);
           }
-        } catch {
+        } catch (e) {
           if (s) {
             s.className = "settings-status err";
-            s.textContent = "✗ Save failed";
+            s.textContent = "✗ Save failed: " + e.message;
           }
         }
       }
@@ -18208,7 +18042,7 @@
           return;
         }
         try {
-          await fetch("/api/pipeline/prompts", {
+          await send("/api/pipeline/prompts", {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ [step]: value }),
@@ -18223,19 +18057,18 @@
             closePromptModal();
             renderPromptOverrides();
           }, 700);
-        } catch {
+        } catch (e) {
           status.style.color = "var(--red)";
-          status.textContent = "\u2717 Save failed";
+          status.textContent = "\u2717 Save failed: " + e.message;
         }
       }
 
       async function resetPrompt(step) {
         try {
-          const r = await fetch(
+          const data = await send(
             `/api/pipeline/prompts/${encodeURIComponent(step)}/reset`,
             { method: "POST" },
           );
-          const data = await r.json();
           if (_promptOverrideData[step]) {
             _promptOverrideData[step].value =
               data.defaultValue || _promptOverrideData[step].value;
@@ -18248,11 +18081,11 @@
             s.textContent = "\u21ba Reset to default";
             setTimeout(() => (s.textContent = ""), 2000);
           }
-        } catch {
+        } catch (e) {
           const s = document.getElementById("automations-status");
           if (s) {
             s.className = "settings-status err";
-            s.textContent = "\u2717 Reset failed";
+            s.textContent = "\u2717 Reset failed: " + e.message;
           }
         }
       }
@@ -18438,26 +18271,24 @@
           btn.textContent = "⟳ Syncing…";
         }
         try {
-          const result = await fetch(`/api/connectors/${id}/sync`, {
+          const result = await send(`/api/connectors/${id}/sync`, {
             method: "POST",
-          }).then((r) => r.json());
-          if (result.error) {
-            alert("Sync failed: " + result.error);
-          } else {
-            const msg = `✓ Synced: ${result.filesIngested} files, ${result.pagesCreated} pages created in ${Math.round(result.duration / 1000)}s`;
-            if (btn) {
-              btn.textContent = "✓ Done";
-              setTimeout(() => {
-                btn.disabled = false;
-                btn.textContent = "⟳ Sync";
-              }, 3000);
-            }
-            loadConnectors();
-            // Show toast
-            showToast(msg, 3000);
-            loadTree();
-            loadHome();
+          });
+          const failed = result.errors.length;
+          const msg = `${failed ? "" : "✓ "}Synced: ${result.filesIngested} files, ${result.pagesCreated} pages created in ${Math.round(result.duration / 1000)}s`;
+          if (btn) {
+            btn.textContent = failed ? "✗ Not all" : "✓ Done";
+            setTimeout(() => {
+              btn.disabled = false;
+              btn.textContent = "⟳ Sync";
+            }, 3000);
           }
+          loadConnectors();
+          // Show toast
+          if (failed) showToast(`${msg}. ${failed} failed: ${result.errors[0]}`, 6000);
+          else showToast(msg, 3000);
+          loadTree();
+          loadHome();
         } catch (e) {
           alert("Sync error: " + String(e));
           if (btn) {
@@ -18520,7 +18351,7 @@
         )
           return;
         try {
-          await fetch(`/api/connectors/${id}`, { method: "DELETE" });
+          await send(`/api/connectors/${id}`, { method: "DELETE" });
           loadConnectors();
         } catch (e) {
           alert("Failed to remove: " + String(e));
@@ -18749,7 +18580,7 @@
         document.getElementById("home-recent").innerHTML = recent
           .map(
             (p) =>
-              `<div class="recent-item" onclick="openPage(this.dataset.title)" data-title="${esc(p.title)}">
+              `<div class="recent-item" onclick="openPage(this.dataset.title,false,this.dataset.path)" data-title="${esc(p.title)}" data-path="${esc(p.path)}">
           <span class="recent-item-icon">◇</span>
           <span class="recent-item-title">${esc(p.title)}</span>
           <span class="category-badge ${catClass(p.category)}">${esc(p.category)}</span>
@@ -18837,19 +18668,13 @@
         fi.onchange = async () => {
           if (!fi.files || fi.files.length === 0) return;
           let imported = 0;
+          const failed = [];
           for (const file of fi.files) {
-            const ab = await file.arrayBuffer();
-            const bytes = new Uint8Array(ab);
-            const r = await fetch("/api/upload", {
-              method: "POST",
-              headers: { "x-filename": file.name, "Content-Type": "application/octet-stream" },
-              body: bytes,
-            });
-            if (r.ok) imported++;
+            await uploadFile(file).then(() => imported++, (e) => failed.push(`${file.name}: ${e.message}`));
           }
+          showToast(`Imported ${imported} file${imported === 1 ? "" : "s"}` + (failed.length ? `. Failed: ${failed.join("; ")}` : ""), failed.length ? 8000 : 2500);
           if (imported > 0) {
             localStorage.setItem("wikimem.onboarded", "true");
-            showToast("Imported " + imported + " file" + (imported > 1 ? "s" : ""));
             await loadTree();
             await loadHome();
           }
@@ -18883,21 +18708,15 @@
         if (!title && !body) { showToast("Write something first"); return; }
         const filename = (title || "note") + ".md";
         const content = title ? "# " + title + "\n\n" + body : body;
-        const enc = new TextEncoder();
-        const bytes = enc.encode(content);
-        const r = await fetch("/api/upload", {
-          method: "POST",
-          headers: { "x-filename": filename, "Content-Type": "application/octet-stream" },
-          body: bytes,
-        });
-        if (r.ok) {
+        try {
+          await uploadFile(new File([content], filename));
           localStorage.setItem("wikimem.onboarded", "true");
           closeWriteNoteModal();
           showToast("Note added to wiki");
           await loadTree();
           await loadHome();
-        } else {
-          showToast("Upload failed — try again");
+        } catch (e) {
+          showToast("Upload failed: " + e.message, 6000);
         }
       }
 
@@ -18912,25 +18731,21 @@
       async function submitOnboardUrl() {
         const url = document.getElementById("onboard-url-input").value.trim();
         if (!url) { showToast("Enter a URL first"); return; }
-        showToast("Scraping\u2026");
+        showToast("Reading the page\u2026");
         try {
-          const r = await fetch("/api/scrape", {
+          const data = await send("/api/ingest", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ url }),
+            body: JSON.stringify({ source: url }),
           });
-          if (r.ok) {
-            localStorage.setItem("wikimem.onboarded", "true");
-            closeUrlIngestModal();
-            showToast("URL imported successfully");
-            await loadTree();
-            await loadHome();
-          } else {
-            const err = await r.json().catch(() => ({}));
-            showToast("Scrape failed: " + (err.error || r.status));
-          }
-        } catch (ex) {
-          showToast("Network error: " + ex.message);
+          if (data.rejected) throw new Error(data.rejectionReason || "already in the wiki");
+          localStorage.setItem("wikimem.onboarded", "true");
+          closeUrlIngestModal();
+          showToast("URL imported successfully");
+          await loadTree();
+          await loadHome();
+        } catch (e) {
+          showToast("Not imported: " + e.message, 6000);
         }
       }
 
@@ -19060,9 +18875,9 @@
               "/api/search?q=" + encodeURIComponent(query) + "&limit=10",
             );
             if (data?.results?.length) {
-              const existing = new Set(state.searchResults.map((r) => r.title));
+              const existing = new Set(state.searchResults.map((r) => r.path));
               const fullTextResults = data.results
-                .filter((r) => !existing.has(r.title))
+                .filter((r) => !existing.has(r.path))
                 .map((r) => ({
                   ...r,
                   matchType: "content",
@@ -19105,7 +18920,7 @@
               : "";
             const matchIcon = r.matchType === "content" ? "📝" : "◇";
             return `<div class="search-result${i === state.searchIndex ? " selected" : ""}"
-              onclick="closeSearch();openPage(this.dataset.title)" data-title="${esc(r.title)}"
+              onclick="closeSearch();openPage(this.dataset.title,false,this.dataset.path)" data-title="${esc(r.title)}" data-path="${esc(r.path)}"
               onmouseenter="state.searchIndex=${i};renderSearchResults()">
           <span class="search-result-icon">${matchIcon}</span>
           <div style="flex:1;min-width:0">
@@ -19144,8 +18959,9 @@
             renderSearchResults();
           }
           if (e.key === "Enter" && state.searchResults[state.searchIndex]) {
+            const { title, path } = state.searchResults[state.searchIndex];
             closeSearch();
-            openPage(state.searchResults[state.searchIndex].title);
+            openPage(title, false, path);
           }
         });
       document
@@ -19414,11 +19230,11 @@
           let synced = 0;
           for (const c of connectors) {
             try {
-              await fetch(`/api/connectors/${c.id}/sync`, { method: "POST" });
-              synced++;
+              const { errors } = await send(`/api/connectors/${c.id}/sync`, { method: "POST" });
+              if (!errors.length) synced++;
             } catch {}
           }
-          showToast(`✓ Synced ${synced}/${connectors.length} connectors`);
+          showToast(`${synced === connectors.length ? "✓ " : "✗ "}Synced ${synced}/${connectors.length} connectors`);
           loadTree();
           loadHome();
         } catch {
@@ -19466,34 +19282,25 @@
       });
       document.body.addEventListener("dragover", (e) => e.preventDefault());
       document.body.addEventListener("drop", (e) => {
+        if (e.defaultPrevented) return; // a drop zone took it: a second upload would be refused as a duplicate
         e.preventDefault();
         if (e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files);
       });
 
       async function uploadFiles(files) {
         const statusEl = document.getElementById("sb-path");
+        const failed = [];
         for (const file of files) {
           statusEl.textContent = `Uploading ${file.name}...`;
           try {
-            const buf = await file.arrayBuffer();
-            const res = await fetch("/api/upload", {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/octet-stream",
-                "X-Filename": file.name,
-              },
-              body: buf,
-            });
-            const data = await res.json();
-            if (data.status === "ingested")
-              statusEl.textContent = `✓ ${file.name} — ${data.pagesUpdated || 0} pages`;
-            else if (data.ingestError)
-              statusEl.textContent = `⚠ ${file.name} — ${data.ingestError}`;
-            else statusEl.textContent = `✓ ${file.name} uploaded`;
-          } catch {
+            const data = await uploadFile(file);
+            statusEl.textContent = `✓ ${file.name} — ${data.pagesUpdated || 0} pages`;
+          } catch (e) {
+            failed.push(`${file.name}: ${e.message}`);
             statusEl.textContent = `✗ ${file.name} failed`;
           }
         }
+        if (failed.length) showToast("✗ " + failed.join("; "), 8000);
         loadHome();
         loadTree();
         setTimeout(() => (statusEl.textContent = ""), 5000);
@@ -19515,20 +19322,8 @@
         "ollama/local": "free",
       };
 
-      // Restore saved model preference
-      (function () {
-        const saved = localStorage.getItem("wikimem_query_model");
-        const sel = document.getElementById("query-model");
-        if (saved && sel) {
-          for (const opt of sel.options) {
-            if (opt.value === saved) { sel.value = saved; break; }
-          }
-        }
-      })();
-
-      document.getElementById("query-model").addEventListener("change", function () {
-        localStorage.setItem("wikimem_query_model", this.value);
-      });
+      // A pick holds until the page is closed or another vault answers. Saved in the browser, it would count for the next vault too
+      localStorage.removeItem("wikimem_query_model");
 
       document.getElementById("query-btn").addEventListener("click", submitQuery);
       document.getElementById("query-input").addEventListener("keydown", (e) => {
@@ -19846,25 +19641,20 @@
         result.style.color = "var(--text-dim)";
         result.innerHTML = '<span class="spinner"></span> Ingesting...';
         try {
-          const res = await fetch("/api/ingest", {
+          const data = await send("/api/ingest", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ source: url }),
           });
-          const data = await res.json();
-          if (data.error) {
-            result.style.color = "var(--red)";
-            result.textContent = "Error: " + data.error;
-          } else {
-            result.style.color = "var(--green)";
-            result.textContent = `✓ Ingested — ${data.pagesCreated || 0} pages created, ${data.pagesUpdated || 0} pages updated`;
-            input.value = "";
-            loadHome();
-            loadTree();
-          }
-        } catch {
+          if (data.rejected) throw new Error(data.rejectionReason || "already in the wiki");
+          result.style.color = "var(--green)";
+          result.textContent = `✓ Ingested — ${data.pagesCreated || 0} pages created, ${data.pagesUpdated || 0} pages updated`;
+          input.value = "";
+          loadHome();
+          loadTree();
+        } catch (e) {
           result.style.color = "var(--red)";
-          result.textContent = "Ingestion failed";
+          result.textContent = "Not ingested: " + e.message;
         }
         btn.disabled = false;
         btn.textContent = "Ingest";
@@ -20199,7 +19989,13 @@
         pipelineEventSource.onmessage = (e) => {
           try {
             const data = JSON.parse(e.data);
-            if (data.type === "connected") return;
+            if (data.type === "connected") {
+              // Another vault may answer on this port now. A model picked for the one before does not count for it
+              if (state.vault !== data.vault) document.getElementById("query-model").value = "";
+              if (state.vault && state.vault !== data.vault && !state.wysiwygDirty) location.reload(); // the rest of the page is of the one before, too
+              state.vault = data.vault;
+              return;
+            }
 
             if (data.step === "run-start") {
               currentPipelineSteps = {};
@@ -20566,6 +20362,7 @@
             }
           } catch (err) {
             if (statusEl) { statusEl.className = "upload-queue-status error"; statusEl.textContent = "Error"; }
+            showToast(`${file.name}: ${err.message}`, 6000);
             if (barEl) barEl.style.width = "0%";
           }
         }
@@ -20573,17 +20370,19 @@
         setTimeout(() => { if (queueEl) queueEl.style.display = "none"; }, 4000);
       }
 
+      /** The one way a file goes into the vault. When no page came of it, this throws the reason, so that nobody shows a tick for it */
       async function uploadFile(file) {
-        const buf = await file.arrayBuffer();
-        const res = await fetch("/api/upload", {
+        const data = await send("/api/upload", {
           method: "POST",
           headers: {
             "x-filename": file.name,
             "Content-Type": "application/octet-stream",
           },
-          body: buf,
+          body: await file.arrayBuffer(),
         });
-        return await res.json();
+        if (data.ingestError) throw new Error("saved in raw/, but not made into pages: " + data.ingestError);
+        if (data.rejected) throw new Error(data.rejectionReason || "already in the wiki");
+        return data;
       }
 
       // UXO-058: Try to read unsupported files as plain text, never crash
@@ -20599,22 +20398,12 @@
           return uploadFile(file);
         }
         // Try reading as plain text
-        try {
-          const text = await file.text();
-          if (!text || !text.trim()) throw new Error("empty");
-          const blob = new Blob([text], { type: "text/plain" });
-          const fakeName = file.name + ".txt";
-          const buf = await blob.arrayBuffer();
-          const res = await fetch("/api/upload", {
-            method: "POST",
-            headers: { "x-filename": fakeName, "Content-Type": "application/octet-stream" },
-            body: buf,
-          });
-          return await res.json();
-        } catch {
+        const text = await file.text().catch(() => "");
+        if (!text.trim()) {
           showToast(`Unsupported format: ${file.name}`);
           return null;
         }
+        return uploadFile(new File([text], file.name + ".txt"));
       }
 
       async function handleTreeDrop(event) {
@@ -20687,26 +20476,13 @@
             .replace(/^-|-$/g, "") + ".md";
         try {
           const content = `# ${title}\n\n${text}`;
-          const buf = new TextEncoder().encode(content);
-          const res = await fetch("/api/upload", {
-            method: "POST",
-            headers: {
-              "x-filename": filename,
-              "Content-Type": "application/octet-stream",
-            },
-            body: buf,
-          });
-          const data = await res.json();
-          if (data.status === "ingested") {
-            showToast(
-              `✓ ${data.pagesUpdated || 0} pages created from "${title}"`,
-            );
-            textarea.value = "";
-            loadTree();
-            loadHome();
-          } else {
-            showToast("Text saved but ingest pending");
-          }
+          const data = await uploadFile(new File([content], filename));
+          showToast(
+            `✓ ${data.pagesUpdated || 0} pages created from "${title}"`,
+          );
+          textarea.value = "";
+          loadTree();
+          loadHome();
         } catch (err) {
           showToast("Failed: " + (err.message || "unknown"));
         }
@@ -20745,25 +20521,12 @@
             const filename = `voice-${Date.now()}.webm`;
             showToast("Uploading voice recording...");
             try {
-              const buf = await blob.arrayBuffer();
-              const res = await fetch("/api/upload", {
-                method: "POST",
-                headers: {
-                  "x-filename": filename,
-                  "Content-Type": "application/octet-stream",
-                },
-                body: buf,
-              });
-              const data = await res.json();
-              if (data.status === "ingested") {
-                showToast(
-                  `✓ Voice note: ${data.pagesUpdated || 0} pages created`,
-                );
-                loadTree();
-                loadHome();
-              } else {
-                showToast("✓ Voice note uploaded");
-              }
+              const data = await uploadFile(new File([blob], filename));
+              showToast(
+                `✓ Voice note: ${data.pagesUpdated || 0} pages created`,
+              );
+              loadTree();
+              loadHome();
             } catch (err) {
               showToast("Voice upload failed: " + (err.message || "unknown"));
             }
@@ -20816,23 +20579,14 @@
           ".jpeg",
         ]);
         let uploaded = 0;
+        const failed = [];
         for (const file of input.files) {
           const ext = "." + (file.name.split(".").pop() || "").toLowerCase();
           if (!INGESTIBLE.has(ext)) continue;
-          try {
-            const buf = await file.arrayBuffer();
-            await fetch("/api/upload", {
-              method: "POST",
-              headers: {
-                "x-filename": file.webkitRelativePath || file.name,
-                "Content-Type": "application/octet-stream",
-              },
-              body: buf,
-            });
-            uploaded++;
-          } catch {}
+          await uploadFile(file).then(() => uploaded++, (e) => failed.push(`${file.name}: ${e.message}`));
         }
-        showToast(`✓ Uploaded ${uploaded} files from folder`);
+        if (failed.length) showToast(`✗ Uploaded ${uploaded} files from folder. Failed: ${failed.join("; ")}`, 8000);
+        else showToast(`✓ Uploaded ${uploaded} files from folder`);
         input.value = "";
         loadTree();
         loadHome();
@@ -20947,11 +20701,13 @@
             }
             showToast("Waiting for " + prettyName + " authorization…", 4000);
             // Poll for completion — when the popup closes, refresh status
-            const poll = setInterval(() => {
+            const poll = setInterval(async () => {
               if (popup.closed) {
                 clearInterval(poll);
                 _setOAuthButtonsPending(buttons, false);
-                showToast("✓ " + prettyName + " connection updated");
+                // Also closed without signing in
+                const { [provider]: info } = await api("/api/auth/tokens").catch(() => ({}));
+                showToast(info?.connected ? "✓ " + prettyName + " connected" : prettyName + " is not connected");
                 loadOAuthStatus();
                 renderOAuthIntegrations();
               }
@@ -21661,7 +21417,7 @@
       async function disconnectOAuth(provider) {
         const meta = OAUTH_PROVIDER_META[provider];
         try {
-          await fetch("/api/auth/tokens/" + encodeURIComponent(provider), {
+          await send("/api/auth/tokens/" + encodeURIComponent(provider), {
             method: "DELETE",
           });
           showToast(`${meta?.name || provider} disconnected`);
@@ -23101,7 +22857,8 @@
       async function _triggerConnectorSync(connId) {
         showToast("Syncing…");
         try {
-          await api(`/api/sync/${connId}`, { method: "POST" });
+          const data = await send(`/api/sync/${encodeURIComponent(connId)}`, { method: "POST" });
+          if (data.errors?.length) throw new Error(data.errors[0]);
           showToast("Sync complete!");
         } catch (err) {
           showToast("Sync failed: " + (err.message || String(err)));
@@ -23110,12 +22867,12 @@
 
       async function _disconnectAndRefresh(connId) {
         try {
-          await fetch(`/api/auth/tokens/${connId}`, { method: "DELETE" });
-        } catch (_) {
-          /* ignore */
+          await send(`/api/auth/tokens/${connId}`, { method: "DELETE" });
+          showToast("Disconnected.");
+        } catch (err) {
+          showToast("Disconnect failed: " + err.message);
         }
         document.getElementById("conn-generic-modal")?.remove();
-        showToast("Disconnected.");
         await _refreshConnectorStatus();
         renderConnectorsGrid();
       }
@@ -24794,27 +24551,22 @@
             .replace(/[^a-z0-9]+/g, "-")
             .replace(/^-|-$/g, "");
           const today = new Date().toISOString().split("T")[0];
-          const template = `---\ntitle: "${title}"\ntype: concept\ncreated: "${today}"\nupdated: "${today}"\ntags: []\nsources: []\nrelated: []\nsummary: ""\n---\n\n# ${title}\n\nWrite your content here...\n`;
+          const template = `---\ntitle: ${JSON.stringify(title)}\ntype: concept\ncreated: "${today}"\nupdated: "${today}"\ntags: []\nsources: []\nrelated: []\nsummary: ""\n---\n\n# ${title}\n\nWrite your content here...\n`;
 
           try {
-            const res = await fetch("/api/pages", {
+            const { path } = await send("/api/pages", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ title, slug, content: template }),
             });
-            const data = await res.json();
-            if (data.error) {
-              alert(data.error);
-              return;
-            }
 
             await loadTree();
             await loadHome();
-            await openPage(title);
+            await openPage(title, false, path);
             // Open directly in edit mode so user can start writing
-            enterEditMode(template);
+            if (state.editPagePath === path) activateWysiwyg();
           } catch (err) {
-            alert("Failed to create page");
+            alert("Failed to create page: " + err.message);
           }
         });
       document
@@ -25541,22 +25293,6 @@
           hidePreview();
         });
       })();
-
-      // ── Patch openPage to wire up reading bar + TOC spy ──
-      const _origOpenPage = openPage;
-      openPage = async function (title, fromTab) {
-        const result = await _origOpenPage.call(this, title, fromTab);
-        // Reading bar
-        const page = (state.allPages || []).find(
-          (p) => p.title.toLowerCase() === title.toLowerCase()
-        );
-        if (page && page.wordCount != null) {
-          updateReadingBar(page.wordCount);
-        }
-        // TOC scroll spy — slight delay so buildToc has run
-        setTimeout(initTocScrollSpy, 50);
-        return result;
-      };
     </script>
   </body>
 </html>

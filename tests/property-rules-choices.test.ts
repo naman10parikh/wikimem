@@ -2,10 +2,10 @@
  * Rules for what leaves this computer: who gets a question and with which key, and what a published site shows.
  * The seed is fixed, so a failure repeats.
  */
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { Server, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { inspect } from 'node:util';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stringify } from 'yaml';
@@ -27,9 +27,10 @@ vi.mock('@anthropic-ai/sdk', () => ({ default: class {
 vi.mock('openai', () => ({ default: class {
   key?: string;
   constructor({ apiKey }: { apiKey?: string }) { this.key = apiKey; }
-  chat = { completions: { create: async ({ model }: { model: string }) => {
+  chat = { completions: { create: async ({ model, max_tokens }: { model: string; max_tokens?: number }) => {
     sent.push({ to: 'openai', key: this.key, model });
     if (answers.fail) throw new Error('500 no answer');
+    if (/^o\d/.test(model) && max_tokens) throw new Error("400 Unsupported parameter: 'max_tokens'"); // as its reasoning models do
     return { choices: [{ message: { content: '' } }], model, async *[Symbol.asyncIterator]() { /* no words */ } };
   } } };
 } }));
@@ -113,8 +114,9 @@ function choices() {
   const config: UserConfig = { model: maybe(pick(MODELS[own])), llm_mode: pick(['claude-code', undefined, undefined, undefined, undefined]) };
   if (random() < 0.6) Object.assign(config, { provider: own === 'claude' ? maybe('claude') : pick(NAMES[own]), api_key: maybe(`${own} key, shared`) });
   else {
+    // The fallback can also be an empty line, or one name without a list
     Object.assign(config, { provider: pick(NAMES[other]), api_key: maybe(`${other} key, shared`), providers: { primary: pick(NAMES[own]),
-      fallback: maybe(pick([[], ['openai'], ['claude', 'ollama']])), keys: { anthropic: maybe('claude key, own line'), openai: maybe('openai key, own line') } } });
+      fallback: maybe(pick([[], ['openai'], ['claude', 'ollama'], null, [null], 'openai'])), keys: { anthropic: maybe('claude key, own line'), openai: maybe('openai key, own line') } } });
   }
   for (const area of AREAS) {
     const model = maybe(pick(MODELS[pick(COMPANIES)]));
@@ -139,6 +141,7 @@ describe('a key and the text of a wiki reach only the company they are for', () 
       : config.llm_mode === 'claude-code' ? 'claude-code' : own;
     if (sent.some(({ to }) => to !== wanted)) return `sent to ${sent[0]!.to}, not to ${wanted}`;
     if (!sent.every(isOwnKey)) return `${sent[0]!.to} got the ${sent[0]!.key}`;
+    if (said.includes('Unsupported parameter')) return said;
     if (sent.some(({ model }) => (asked.model ? model !== asked.model : model && makerOf(model) !== wanted))) return `asked for the model ${sent[0]!.model}`;
     const usable = Object.entries(config).filter(([name]) => !/^(ingest|observer)_/.test(name)); // the other tasks' keys are not for a question
     const hasKey = JSON.stringify([usable, env]).includes(`${wanted} key`) || wanted === 'ollama' || wanted === 'claude-code';
@@ -146,14 +149,20 @@ describe('a key and the text of a wiki reach only the company they are for', () 
   }));
 
   it('for any other task, also when a company does not answer and the next one is asked', () => always(() =>
-    ({ ...choices(), area: pick(AREAS), fail: pick([true, false]) }), async ({ config, env, area, fail }) => {
+    ({ ...choices(), area: pick(AREAS), fail: pick([true, false]) }), async ({ own, config, env, area, fail }) => {
     sent.length = 0;
     answers.fail = fail;
     for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
     try {
       await createProviderFromUserConfig(config, { area }).chat([{ role: 'user', content: 'Private words' }]);
-    } catch { /* no key, or nobody answers: then nothing may have gone to a wrong company either */ }
+    } catch (error) {
+      // No key, or nobody answers: then nothing may have gone to a wrong company either
+      if (error instanceof TypeError) throw error;
+    }
     answers.fail = false;
+    const named = [config.providers?.fallback ?? []].flat();
+    const abroad = sent.find(({ to }) => own === 'ollama' && (to === 'claude' || to === 'openai') && !NAMES[to].some((name) => named.includes(name)));
+    if (abroad) return `a vault on Ollama that names no other company sent its text to ${abroad.to}`;
     return sent.every(isOwnKey) || sent.find((one) => !isOwnKey(one));
   }));
 
@@ -180,13 +189,24 @@ describe('a published site shows no question that a person asked, and not where 
     pages: [...new Set(Array.from({ length: 1 + Math.floor(random() * 3) }, () => pick(['index.md', 'moon.md', 'concepts/log.md', 'concepts/tides.md', 'log-book.md'])))],
     steps: Array.from({ length: Math.floor(random() * 4) }, step),
     format: pick([['html'], ['rss'], ['json-feed'], ['digest'], ['html', 'rss', 'json-feed', 'digest']]) as Parameters<typeof publishWiki>[1]['format'],
-  }), async ({ pages, steps, format }) => {
+    // The folder can hold the site of an earlier version, which published the log, and a person can move or rename their log
+    earlier: pick([[], ['pages/log.html'], ['pages/log-2.html'], ['pages/log.html', 'feed.xml', 'feed.json', 'digest.md', 'digest.html']]),
+    logAt: pick(['log.md', 'journal.md', 'archive/log.md']),
+  }), async ({ pages, steps, format, earlier, logAt }) => {
     for (const folder of [vault.root, site]) rmSync(folder, { recursive: true, force: true });
     mkdirSync(vault.rawDir, { recursive: true });
     pages.forEach((path, n) => writeWikiPage(join(vault.wikiDir, path), `About number ${n}.`, { title: `Page number ${n}`, sources: ['/Users/pat/notes.txt'] }));
     for (const { asked, took } of steps) {
       if (asked) await queryWiki(asked, vault, model, { fileBack: false });
       else appendLog(vault.logPath, 'ingest | Notes', `Processed ${took}. Created/updated 2 pages.`); // as ingest writes it
+    }
+    if (existsSync(vault.logPath)) {
+      mkdirSync(dirname(join(vault.wikiDir, logAt)), { recursive: true });
+      renameSync(vault.logPath, join(vault.wikiDir, logAt));
+    }
+    for (const path of earlier) {
+      mkdirSync(dirname(join(site, path)), { recursive: true });
+      writeFileSync(join(site, path), '<span class="category-badge category-log">log</span> Wiki Log [2026-04-11 10:22] query | Is Osvaldo ill?');
     }
     const { pagesPublished } = publishWiki(vault.root, { outDir: site, baseUrl: 'https://example.com', title: 'My notes', description: 'Notes', author: 'Me', format });
 
