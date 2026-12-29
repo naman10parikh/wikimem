@@ -1,3 +1,7 @@
+> **Never posted. Correct this before you post it (28 December 2026).** With Ollama the text of your notes stays on your
+> computer. Links, connectors and a daily check for a new version still use the network. With Claude or GPT the text goes to that
+> provider. So do not write "no network calls", "fully offline" or "nothing leaves your machine".
+
 # WikiMem Launch — X Thread
 
 ## Thread (post each as a reply to the previous)
