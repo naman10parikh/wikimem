@@ -1,3 +1,7 @@
+> **Draft. Correct this before you post it (28 December 2026).** With Ollama the text of your notes stays on your
+> computer. Links, connectors and a daily check for a new version still use the network. With Claude or GPT the text goes to that
+> provider. So do not write "no network calls", "fully offline" or "nothing leaves your machine".
+
 # Reddit — r/ObsidianMD
 
 **Subreddit audience:** Obsidian power users, plugin enthusiasts, Dataview/Templater wizards. Cares about markdown purity, portability, link graphs, graph view.
