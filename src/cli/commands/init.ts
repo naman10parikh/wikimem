@@ -9,6 +9,7 @@ import { getDefaultAgentsMd } from '../../templates/agents-md.js';
 import { getDefaultConfig } from '../../templates/config-yaml.js';
 import { setupObsidian } from '../../core/obsidian.js';
 import { scanFolder, formatScanSummary } from '../../core/folder-scanner.js';
+import { globToRegex, isShutOut, patternsInside, splitGlobs } from '../../core/globs.js';
 
 const INIT_DIR = dirname(fileURLToPath(import.meta.url));
 /** Packaged markdown starters for source pages (SUP-001) */
@@ -98,44 +99,14 @@ function parseMaxFileSize(input: string | undefined): number {
   return Math.floor(n * 1024 * 1024);
 }
 
-/** Convert a shell-style glob to an anchored regex. Supports `*`, `**`, `?`. */
-function globToRegex(pattern: string): RegExp {
-  let src = '';
-  let i = 0;
-  while (i < pattern.length) {
-    const ch = pattern[i]!;
-    if (ch === '*') {
-      if (pattern[i + 1] === '*') {
-        src += '.*';
-        i += 2;
-        if (pattern[i] === '/') i++;
-      } else {
-        src += '[^/]*';
-        i++;
-      }
-    } else if (ch === '?') {
-      src += '[^/]';
-      i++;
-    } else if ('.+^$()|{}[]\\'.includes(ch)) {
-      src += '\\' + ch;
-      i++;
-    } else {
-      src += ch;
-      i++;
-    }
-  }
-  return new RegExp('^' + src + '$');
-}
-
 function buildGlobPredicate(
   includes: string[] | undefined,
   excludes: string[] | undefined,
 ): (relPath: string) => boolean {
   const includeRes = (includes ?? []).map(globToRegex);
-  const excludeRes = (excludes ?? []).map(globToRegex);
   return (relPath: string) => {
     const normalized = relPath.split('\\').join('/');
-    if (excludeRes.some((re) => re.test(normalized))) return false;
+    if (isShutOut(normalized, excludes ?? [])) return false;
     if (includeRes.length === 0) return true;
     return includeRes.some((re) => re.test(normalized));
   };
@@ -413,8 +384,19 @@ function collectGlobs(value: string, previous: string | undefined): string {
 
 function parseGlobList(input: string | undefined): string[] | undefined {
   if (!input) return undefined;
-  const parts = input.split(',').map((s) => s.trim()).filter(Boolean);
+  const parts = splitGlobs(input);
   return parts.length > 0 ? parts : undefined;
+}
+
+/** The --exclude patterns as they count in this folder. One that hits nothing is named: it may be misspelled */
+function excludesIn(folder: string, exclude: string[] | undefined, files: string[]): string[] {
+  const names = files.map((f) => relative(folder, f));
+  for (const pattern of exclude ?? []) {
+    if (!names.some((name) => isShutOut(name, patternsInside(folder, [pattern])))) {
+      console.log(chalk.yellow(`  --exclude ${pattern} matches no file here, so it keeps nothing out.`));
+    }
+  }
+  return patternsInside(folder, exclude);
 }
 
 async function initFromFolder(
@@ -435,7 +417,7 @@ async function initFromFolder(
   console.log(chalk.blue(`Scanning ${absFolder}...`));
   const scan = scanFolder(absFolder, 10_000);
 
-  const predicate = buildGlobPredicate(include, exclude);
+  const predicate = buildGlobPredicate(include, excludesIn(absFolder, exclude, scan.files));
   const files = scan.files.filter((f) => predicate(relative(absFolder, f)));
 
   if (files.length === 0) {
@@ -670,7 +652,8 @@ async function initFromRepo(
 
   console.log(chalk.green(`  ${formatScanSummary(scan.summary)}`));
 
-  const predicate = buildGlobPredicate(repoOptions.include, repoOptions.exclude);
+  const exclude = excludesIn(localPath, repoOptions.exclude, scan.files);
+  const predicate = buildGlobPredicate(repoOptions.include, exclude);
   const filtered = scan.files.filter((f) => {
     const rel = relative(localPath, f);
     if (!predicate(rel)) return false;
@@ -688,14 +671,14 @@ async function initFromRepo(
     filtered.push(...scan.files.filter((f) => {
       const rel = relative(localPath, f);
       // The fallback widens --include, never --exclude
-      return !rel.includes('/') && rel.toLowerCase().endsWith('.md') && buildGlobPredicate(undefined, repoOptions.exclude)(rel);
+      return !rel.includes('/') && rel.toLowerCase().endsWith('.md') && buildGlobPredicate(undefined, exclude)(rel);
     }));
   }
 
   const rawRoot = join(root, 'raw');
   const copyResult = copyFilesIntoRaw(filtered, localPath, rawRoot, repoOptions.maxFileSize);
 
-  writeRepositoryOverview(root, localPath, scan.files);
+  writeRepositoryOverview(root, localPath, scan.files, exclude);
 
   if (copyResult.copied.length === 0) {
     console.log(chalk.yellow('\nNo files to ingest (all oversized or unprocessable).'));
@@ -726,20 +709,21 @@ function withGitHubToken(url: string, token: string | undefined): string {
   return `https://x-access-token:${token}@${withoutScheme}`;
 }
 
-function writeRepositoryOverview(root: string, repoPath: string, files: string[]): void {
+/** The overview is a wiki page, so an excluded file leaves neither its text nor its name there */
+function writeRepositoryOverview(root: string, repoPath: string, files: string[], exclude: string[]): void {
   const repoName = basename(resolve(repoPath));
   const now = new Date().toISOString().split('T')[0] ?? '';
 
   let description = '';
   const pkgPath = join(repoPath, 'package.json');
-  if (existsSync(pkgPath)) {
+  if (existsSync(pkgPath) && !isShutOut('package.json', exclude)) {
     try {
       const pkg = JSON.parse(readFileSync(pkgPath, 'utf-8')) as { description?: string };
       if (typeof pkg.description === 'string') description = pkg.description.trim();
     } catch { /* ignore */ }
   }
   if (!description) {
-    const readme = findReadme(repoPath);
+    const readme = findReadme(repoPath, exclude);
     if (readme) {
       try {
         const text = readFileSync(readme, 'utf-8');
@@ -748,8 +732,8 @@ function writeRepositoryOverview(root: string, repoPath: string, files: string[]
     }
   }
 
-  const tree = buildFileTree(repoPath, 3);
-  const languages = summarizeLanguages(files);
+  const tree = buildFileTree(repoPath, 3, exclude);
+  const languages = summarizeLanguages(files.filter((f) => !isShutOut(relative(repoPath, f), exclude)));
 
   const overviewDir = join(root, 'wiki', 'sources');
   mkdirSync(overviewDir, { recursive: true });
@@ -786,11 +770,11 @@ function writeRepositoryOverview(root: string, repoPath: string, files: string[]
   writeFileSync(overviewPath, body, 'utf-8');
 }
 
-function findReadme(repoPath: string): string | undefined {
+function findReadme(repoPath: string, exclude: string[]): string | undefined {
   try {
     const entries = readdirSync(repoPath);
     for (const entry of entries) {
-      if (entry.toLowerCase().startsWith('readme')) {
+      if (entry.toLowerCase().startsWith('readme') && !isShutOut(entry, exclude)) {
         return join(repoPath, entry);
       }
     }
@@ -816,7 +800,7 @@ function extractFirstParagraph(text: string): string {
   return out.join(' ').slice(0, 500);
 }
 
-function buildFileTree(root: string, maxDepth: number): string {
+function buildFileTree(root: string, maxDepth: number, exclude: string[]): string {
   const skip = new Set(['node_modules', '.git', 'dist', 'build', '.next', 'target', '.wikimem', '.wikimem-cache', '.obsidian']);
   const lines: string[] = [basename(resolve(root)) + '/'];
 
@@ -828,7 +812,7 @@ function buildFileTree(root: string, maxDepth: number): string {
     } catch {
       return;
     }
-    const visible = entries.filter((e) => !e.startsWith('.') && !skip.has(e));
+    const visible = entries.filter((e) => !e.startsWith('.') && !skip.has(e) && !isShutOut(relative(root, join(dir, e)), exclude));
     for (let i = 0; i < visible.length; i++) {
       const name = visible[i]!;
       const full = join(dir, name);

@@ -72,4 +72,27 @@ describe('improve', () => {
     const made = existsSync(concepts) ? readdirSync(concepts).map((f) => readWikiPage(join(concepts, f)).title) : [];
     expect(made.sort()).toEqual(links);
   });
+
+  it('makes the page for C++ beside the page for C, whose file name is the same', async () => {
+    const provider: LLMProvider = {
+      name: 'stub',
+      async chat() {
+        return { content: 'It has classes.', model: 'stub', tokensUsed: { input: 0, output: 0 } };
+      },
+      async isAvailable() {
+        return true;
+      },
+    };
+    const config = getVaultConfig(root);
+    const concepts = join(config.wikiDir, 'concepts');
+    mkdirSync(concepts);
+    writeWikiPage(join(concepts, 'c.md'), 'It has pointers.', { title: 'C', summary: 'A language' });
+    writeWikiPage(join(config.wikiDir, 'notes.md'), 'We compared [[C]] with [[C++]].', { title: 'Notes', summary: 'On languages' });
+
+    await improveWiki(config, provider, { threshold: 101, dryRun: false });
+
+    const pages = readdirSync(concepts).map((f) => readWikiPage(join(concepts, f)));
+    expect(pages.map((p) => p.title).sort()).toEqual(['C', 'C++']);
+    expect(pages.find((p) => p.title === 'C')?.content.trim()).toBe('It has pointers.');
+  });
 });

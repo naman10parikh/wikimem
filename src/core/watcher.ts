@@ -4,6 +4,7 @@ import chalk from 'chalk';
 import type { LLMProvider } from '../providers/types.js';
 import type { VaultConfig } from './vault.js';
 import { ingestSource } from './ingest.js';
+import { isIngested, lastIngestedAt } from './scheduler.js';
 
 export async function watchRawDirectory(
   config: VaultConfig,
@@ -23,6 +24,8 @@ export async function watchRawDirectory(
 
   watcher.on('add', async (path: string) => {
     if (path.endsWith('.meta.json')) return; // skip metadata files
+    // An ingest in another terminal copied this file into raw/ after it read it: the wiki has it already
+    if (isIngested(path, lastIngestedAt(config))) return;
 
     console.log(chalk.blue(`New file detected: ${path}`));
 

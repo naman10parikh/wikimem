@@ -338,6 +338,23 @@ export function pageFileName(title: string): string {
   return `${slugify(title) || `untitled-${createHash('sha256').update(title).digest('hex').slice(0, 12)}`}.md`;
 }
 
+/** A title without case, spaces and the signs that spellings of one title differ in: "GPT-4" and "GPT 4" are one page */
+function titleKey(title: string): string {
+  return title.normalize('NFC').toLowerCase().replace(/[\s\p{Pd}\p{Pc}\p{Ps}\p{Pe}\p{Pi}\p{Pf}.,:;!?'"`&/\\|]+/gu, ' ').trim();
+}
+
+/**
+ * Where a page with this title goes in a folder. Titles can share a file name: "C++" and "C#", "Müller" and "Möller".
+ * The first keeps the plain name and the others get a hash, so no page is written over one with another title.
+ */
+export function pagePathFor(dir: string, title: string): string {
+  const plain = join(dir, pageFileName(title));
+  const hash = createHash('sha256').update(titleKey(title)).digest('hex').slice(0, 12);
+  const own = join(dir, `${basename(plain, '.md')}-${hash}.md`);
+  if (existsSync(own)) return own;
+  return !existsSync(plain) || titleKey(readPageToShow(plain).title) === titleKey(title) ? plain : own;
+}
+
 export function toWikilink(title: string): string {
   return `[[${title}]]`;
 }

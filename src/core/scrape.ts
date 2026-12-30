@@ -149,9 +149,9 @@ async function scrapeGitHub(source: SourceConfig, destDir: string): Promise<numb
     let count = 0;
 
     for (const repo of data.items) {
-      const content = `# ${repo.full_name}\n\n${repo.description ?? ''}\n\nURL: ${repo.html_url}\nStars: ${repo.stargazers_count}`;
-      const fileName = `${slugify(repo.full_name)}.md`;
-      writeFileSync(join(destDir, fileName), content, 'utf-8');
+      const content = `# ${repo.full_name}\n\n${repo.description ?? ''}\n\nSource: ${repo.html_url}\nStars: ${repo.stargazers_count}`;
+      // a-b/c and a/b-c give the same slug
+      writeFileSync(rawFilePath(destDir, repo.full_name, repo.html_url), content, 'utf-8');
       count++;
     }
 

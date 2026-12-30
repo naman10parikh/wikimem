@@ -5,10 +5,11 @@
  */
 
 import { EventEmitter } from 'node:events';
-import { existsSync, readdirSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readdirSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, extname, basename, relative } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import chokidar from 'chokidar';
+import { isShutOut, splitGlobs } from './globs.js';
 
 const DEFAULT_EXCLUDE_GLOBS = ['**/node_modules/**', '**/.git/**', '**/dist/**', '**/*.tmp'];
 
@@ -16,7 +17,7 @@ const DEFAULT_EXCLUDE_GLOBS = ['**/node_modules/**', '**/.git/**', '**/dist/**',
  * Simple glob matching for a file or folder inside a connector.
  * A pattern without a slash (*.md, test-*.json) is matched against the name, at any depth.
  * A pattern with a slash (private/**) is matched against the path from the connector's folder,
- * or against the full path when the pattern starts with a slash. No brace expansion.
+ * or against the full path when the pattern starts with a slash.
  * A slash at the end (private/) means the whole folder, the same as private/**.
  */
 function globMatch(filePath: string, root: string, pattern: string): boolean {
@@ -34,12 +35,19 @@ function globMatch(filePath: string, root: string, pattern: string): boolean {
   return new RegExp(`^${source}$`, 'i').test(target);
 }
 
+/** The form splits what was typed at every comma, so *.{key,pem} comes in as two halves: join them and split again */
+function wholeGlobs(globs: string[] | undefined): string[] | undefined {
+  return globs && splitGlobs(globs.join(','));
+}
+
 function isExcluded(filePath: string, connector: ConnectorConfig): boolean {
   const inside = relative(connector.path, filePath);
   if (!inside) return false; // the connector's own folder
   // Hidden files and folders hold settings and secrets (.wikimem/tokens.json), not sources
   if (/(^|[\\/])\./.test(inside)) return true;
-  return (connector.excludeGlobs ?? DEFAULT_EXCLUDE_GLOBS).some((g) => globMatch(filePath, connector.path, g));
+  const globs = wholeGlobs(connector.excludeGlobs) ?? DEFAULT_EXCLUDE_GLOBS;
+  // ./private/** and private\\** are read too: a pattern that misses sends the file to the LLM provider
+  return isShutOut(inside, globs) || globs.some((g) => globMatch(filePath, connector.path, g));
 }
 
 export type ConnectorType = 'folder' | 'git-repo' | 'github' | 'slack' | 'linear' | 'jira' | 'gmail' | 'gdrive' | 'notion' | 'rss';
@@ -94,7 +102,10 @@ export class ConnectorManager extends EventEmitter {
   }
 
   private saveConnectors() {
-    writeFileSync(this.configPath, JSON.stringify([...this.connectors.values()], null, 2));
+    // An address may carry a token (https://user:token@host/repo), so only the owner may read the file
+    writeFileSync(this.configPath, JSON.stringify([...this.connectors.values()], null, 2), { mode: 0o600 });
+    // mode only applies to a new file, so tighten one that was already there
+    try { chmodSync(this.configPath, 0o600); } catch { /* non-fatal */ }
   }
 
   getAll(): ConnectorConfig[] {
@@ -191,9 +202,8 @@ export class ConnectorManager extends EventEmitter {
     if (!INGESTIBLE.has(ext)) return false;
 
     // Check include globs if specified
-    if (connector.includeGlobs?.length) {
-      return connector.includeGlobs.some((g: string) => globMatch(filePath, connector.path, g));
-    }
+    const included = wholeGlobs(connector.includeGlobs);
+    if (included?.length) return included.some((g) => globMatch(filePath, connector.path, g));
     return true;
   }
 

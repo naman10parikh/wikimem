@@ -142,7 +142,7 @@ function savePersistedState(vaultRoot: string, state: PersistedState): void {
 }
 
 /** When each raw/ file last reached the wiki: from the pages that name it as a source, and from log.md */
-function lastIngestedAt(config: VaultConfig): Map<string, number> {
+export function lastIngestedAt(config: VaultConfig): Map<string, number> {
   const times = new Map<string, number>();
   const note = (file: string, time: number): void => {
     const path = resolve(config.root, file);
@@ -168,7 +168,7 @@ function lastIngestedAt(config: VaultConfig): Map<string, number> {
 }
 
 /** True when the wiki already has this version of the raw/ file */
-function isIngested(file: string, times: Map<string, number>): boolean {
+export function isIngested(file: string, times: Map<string, number>): boolean {
   const time = times.get(resolve(file));
   if (time === undefined) return false;
   return Math.floor(statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0) <= time;

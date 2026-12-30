@@ -32,6 +32,8 @@ All notable changes to wikimem are documented here.
 - **A question and a key go only to the company they are for** — the Ask box uses the vault's own model until you pick another, and sends it with that company's key. A pick counts for that vault only.
 - **A vault on Ollama keeps its text, pictures and sound on your computer** — a failed call no longer goes on to OpenAI by itself, and no picture or recording goes to a cloud API because its key is set. Text goes there only when you name a cloud provider yourself: in `providers.fallback`, with `-p` or in the Ask box. In any vault, `processing.audio` with `whisper` keeps sound here.
 - **`wikimem publish` leaves out the wiki log** — it holds the questions you asked and where your files are. A site that an earlier version made still shows it: publish into the same folder again, and wikimem deletes the files that show it and names them. Delete them yourself where you put them online or in git.
+- **What you exclude stays out** — `--exclude` and a connector's exclude list read a pattern as `.gitignore` does: a folder, a name, a full path, `./`, braces and any case. An excluded file leaves neither its text nor its name on the overview page, and `init` names a pattern that matches no file. Before, some spellings kept nothing out, and those files went to your model.
+- **Keys stay out of git** — the first commit and a branch sent for review leave them out too, and so does a commit in a vault where git already holds such a file. `wikimem serve` then names the file, so that you can replace its keys. The list of connectors can be read by you only.
 - **`/mcp` endpoint protected** — Bearer token validated (audience claim = canonical URI, scope check). 401 + WWW-Authenticate pointer to resource_metadata URL on missing/invalid token (RFC 9728).
 - **OAuth code-verifier hash check** — PKCE S256 enforced at token endpoint.
 - **Refresh token rotation** — old refresh token invalidated on new issuance (OAuth 2.1 §4.3.1 compliance).
@@ -40,6 +42,8 @@ All notable changes to wikimem are documented here.
 ### Bug Fixes
 
 - **A change is for one page** — deleting, saving, renaming or moving a page never touches another with the same title or file name. A request that fits several is refused until it says which one (`?path=`). In the web app a click opens the page you clicked, and a name that fits several pages asks which one.
+- **Titles that share a file name each keep a page** — such as C++ and C#, or Müller and Möller. Before, the second one was written over the first.
+- **A file is sent to the model once** — also when `wikimem ingest` and `wikimem watch` run side by side. Two scraped repositories with like names no longer overwrite each other.
 - **The web editor changes only what you type** — it opens on the text of the file and gives back every part you did not touch as it was. Before, a save could lose a heading, a table, a task list or a comment, or write the page's details into its text.
 - **A page's details are saved as values** — a quote, a colon or a list in a title, a tag or a link no longer breaks them (`PATCH /api/pages/:title/details`).
 - **A tick in the web app means that it worked** — a save, an upload, a sync or a sign-in that failed now says so, with the reason.

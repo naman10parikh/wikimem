@@ -44,6 +44,19 @@ describe('connector globs', () => {
     expect(files.map((f) => relative(folder, f)).sort()).toEqual([join('docs', 'guide.md'), 'notes.md']);
   });
 
+  // The form splits what was typed at each comma, so the braces arrive in two halves
+  it.each([['./private/**'], ['private\\**'], ['Private'], ['{private', 'secret}/**'], ['*.{key', 'csv}', 'salary.md']])(
+    'shuts a private file out however the pattern is written (%s)',
+    async (...excluded) => {
+      const connector = manager.add({ type: 'folder', name: 'Notes', path: folder, excludeGlobs: ['node_modules', ...excluded] });
+
+      const files = (await manager.scanFiles(connector)).map((f) => relative(folder, f));
+
+      expect(files).toContain('notes.md');
+      expect(files).not.toContain(join('private', 'salary.md'));
+    },
+  );
+
   it('does not watch the folders excluded by default', async () => {
     const connector = manager.add({ type: 'folder', name: 'Notes', path: folder, autoSync: true });
     const { watchers } = manager as unknown as { watchers: Map<string, FSWatcher> };
