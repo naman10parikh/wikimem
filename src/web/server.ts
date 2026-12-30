@@ -3816,8 +3816,13 @@ export function createServer(vaultRoot: string, port: number): void {
       // Files an earlier sync took in are skipped, so the next sync goes on to the rest
       const { loadManifest, saveManifest, diffManifest, recordIngest } = await import('../core/source-manifest.js');
       const { newFiles, changedFiles } = diffManifest(files, loadManifest(vaultRoot));
+      // A connector on raw/ (RSS, Notion) also finds the files that other ingests put there: the wiki has those already
+      const { isIngested, lastIngestedAt } = await import('../core/scheduler.js');
+      const ingestedAt = lastIngestedAt(config);
+      const pending = [...newFiles, ...changedFiles]
+        .filter((file) => !isInside(config.rawDir, file) || !isIngested(file, ingestedAt));
 
-      for (const filePath of [...newFiles, ...changedFiles].slice(0, 50)) { // cap at 50 per sync
+      for (const filePath of pending.slice(0, 50)) { // cap at 50 per sync
         try {
           // Recorded as it is before the ingest, so an edit made meanwhile is taken in next time
           const entry = recordIngest({ version: 1, entries: {} }, filePath);
@@ -4192,10 +4197,15 @@ export function createServer(vaultRoot: string, port: number): void {
     const { ingestSource } = await import('../core/ingest.js');
     const { createProviderFromUserConfig } = await import('../providers/index.js');
     const { loadConfig } = await import('../core/config.js');
+    const { pipelineEvents } = await import('../core/pipeline-events.js');
+    const { isIngested, lastIngestedAt } = await import('../core/scheduler.js');
     const mgr = getConnectorManager(vaultRoot);
     mgr.on('file-detected', async ({ connectorId, filePath }: { connectorId: string; filePath: string }) => {
       const connector = mgr.get(connectorId);
       if (!connector) return;
+      // A connector on raw/ (RSS, Notion) also sees the files that every other ingest puts there
+      if (isInside(config.rawDir, filePath)
+        && (pipelineEvents.inFlight.has(filePath) || isIngested(filePath, lastIngestedAt(config)))) return;
       mgr.updateStatus(connectorId, 'syncing');
       try {
         const userConfig = loadConfig(config.configPath);

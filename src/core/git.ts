@@ -3,7 +3,7 @@ import { join, relative } from 'node:path';
 import { simpleGit, type SimpleGit, type StatusResult } from 'simple-git';
 import type { VaultConfig } from './vault.js';
 import { listWikiPages, wikilinkTarget } from './vault.js';
-import { ensureVaultGitignore } from './privacy.js';
+import { ensureVaultGitignore, SECRET_FILES } from './privacy.js';
 
 export interface GitConfig {
   enabled: boolean;
@@ -62,6 +62,17 @@ export async function isGitRepo(vaultRoot: string): Promise<boolean> {
   }
 }
 
+/** The secret files that git already tracks: .gitignore does not hold back a tracked file. */
+export async function trackedSecrets(vaultRoot: string): Promise<string[]> {
+  if (!(await isGitRepo(vaultRoot))) return [];
+  return (await getGit(vaultRoot).raw(['ls-files', '--', ...SECRET_FILES])).split('\n').filter(Boolean);
+}
+
+/** The whole vault, less those files: each commit would take in their newest keys. */
+async function vaultPaths(vaultRoot: string): Promise<string[]> {
+  return ['.', ...(await trackedSecrets(vaultRoot)).map((file) => `:(exclude)${file}`)];
+}
+
 export async function initGitRepo(config: VaultConfig): Promise<{ initialized: boolean; message: string }> {
   const git = getGit(config.root);
 
@@ -83,6 +94,7 @@ export async function initGitRepo(config: VaultConfig): Promise<{ initialized: b
     ].join('\n') + '\n', 'utf-8');
   }
 
+  ensureVaultGitignore(config.root);
   await git.add('.');
   await git.commit('wiki: feat: initialize wikimem vault');
 
@@ -99,12 +111,13 @@ export async function autoCommit(
 
   // The vault may be a folder in a larger repository: '.' keeps the user's other work out of this commit
   const git = getGit(vaultRoot);
-  if ((await git.status(['.'])).files.length === 0) return null;
+  const paths = await vaultPaths(vaultRoot);
+  if ((await git.status(paths)).files.length === 0) return null;
 
   // 'add .' takes in all that is not ignored, and a folder that `init` did not make may ignore nothing: keep sources and keys out
   ensureVaultGitignore(vaultRoot);
-  const status = await git.status(['.']);
-  await git.add('.');
+  const status = await git.status(paths);
+  await git.add(paths);
 
   const prefix = automation === 'manual' ? 'feat(manual)' :
     automation === 'restore' ? 'revert(restore)' :
@@ -115,7 +128,7 @@ export async function autoCommit(
   const body = details ? `\n\n${details}` : '';
   const fullMessage = message + body;
 
-  const result = await git.commit(fullMessage, ['.']);
+  const result = await git.commit(fullMessage, paths);
   const branch = (await git.branch()).current;
 
   return {
@@ -585,10 +598,11 @@ export async function submitForReview(
   }
 
   if (description) {
-    const status = await git.status();
-    if (status.files.length > 0) {
-      await git.add('.');
-      await git.commit(`wiki: feat(submit): ${description}`);
+    ensureVaultGitignore(vaultRoot);
+    const paths = await vaultPaths(vaultRoot);
+    if ((await git.status(paths)).files.length > 0) {
+      await git.add(paths);
+      await git.commit(`wiki: feat(submit): ${description}`, paths);
     }
   }
 
@@ -681,7 +695,7 @@ export async function migrateHistoryToGit(
         cpSync(join(snapDir, rel), destPath);
       }
 
-      await git.add('.');
+      await git.add(await vaultPaths(config.root));
       const commitDate = new Date(entry.timestamp).toISOString();
       const message = `wiki: ${entry.automation}: ${entry.summary}`;
       await git.raw([

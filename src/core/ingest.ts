@@ -3,7 +3,7 @@ import { join, basename, extname, resolve, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { LLMProvider, LLMResponse } from '../providers/types.js';
 import type { VaultConfig } from './vault.js';
-import { parsePage, readWikiPage, writeWikiPage, writeWikiPageVersioned, listWikiPages, pageFileName, slugify } from './vault.js';
+import { parsePage, readWikiPage, writeWikiPage, writeWikiPageVersioned, listWikiPages, pagePathFor, slugify } from './vault.js';
 import { updateIndex } from './index-manager.js';
 import { appendLog } from './log-manager.js';
 import { getPrompt } from './pipeline-prompts.js';
@@ -346,7 +346,7 @@ async function _ingestSourceInner(
   for (const page of pages) {
     // User-supplied category overrides LLM-detected category
     const pageCategory = options.category ?? page.category;
-    const pagePath = join(config.wikiDir, pageCategory, pageFileName(page.title));
+    const pagePath = pagePathFor(join(config.wikiDir, pageCategory), page.title);
     const dir = join(pagePath, '..');
     if (!existsSync(dir)) {
       mkdirSync(dir, { recursive: true });
@@ -410,7 +410,7 @@ async function _ingestSourceInner(
   if (options.embeddingProvider) {
     for (const page of pages) {
       const pageCategory = options.category ?? page.category;
-      const pagePath = join(config.wikiDir, pageCategory, pageFileName(page.title));
+      const pagePath = pagePathFor(join(config.wikiDir, pageCategory), page.title);
       try {
         await embedPage(pagePath, page.content, options.embeddingProvider);
       } catch {

@@ -5,6 +5,7 @@ import chalk from 'chalk';
 import { getVaultConfig } from '../../core/vault.js';
 import { createServer } from '../../web/server.js';
 import { ensureVaultGitignore } from '../../core/privacy.js';
+import { trackedSecrets } from '../../core/git.js';
 
 interface ServeOptions {
   vault?: string;
@@ -27,6 +28,11 @@ export function registerServeCommand(program: Command): void {
       }
 
       ensureVaultGitignore(vaultRoot);
+      trackedSecrets(vaultRoot).then((files) => {
+        if (files.length === 0) return;
+        console.log(chalk.yellow(`Git already holds ${files.join(', ')}: whoever can open this repository can read the keys in it.`));
+        console.log(chalk.yellow(`  Replace those keys, then run: git rm --cached ${files.join(' ')}`));
+      }, () => { /* no git on this computer */ });
 
       const port = parseInt(options.port ?? '3141', 10);
       console.log(chalk.blue('Starting wikimem web UI...'));

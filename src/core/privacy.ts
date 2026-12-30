@@ -19,6 +19,7 @@ const GITIGNORE_BLOCK = `# wikimem — privacy protection
 .wikimem/oauth-secret
 .wikimem/webhook-id.txt
 .wikimem/automations.json
+.wikimem-connectors.json
 .wikimem/observer-experiment-log.json
 raw/
 config.yaml
@@ -42,16 +43,19 @@ config.yaml
 .wikimem-cache/
 `;
 
-const REQUIRED_ENTRIES = [
+/** Files that can hold a key or a token. A connector's address may carry one too: https://user:token@host/repo. */
+export const SECRET_FILES = [
   '.wikimem/tokens.json',
   '.wikimem/api-keys.json',
   '.wikimem/mcp-client-tokens.json',
   '.wikimem/oauth-secret',
   '.wikimem/webhook-id.txt',
   '.wikimem/automations.json',
-  'raw/',
+  '.wikimem-connectors.json',
   'config.yaml',
 ];
+
+const REQUIRED_ENTRIES = [...SECRET_FILES, 'raw/'];
 
 export function ensureVaultGitignore(vaultRoot: string): void {
   const gitignorePath = join(vaultRoot, '.gitignore');

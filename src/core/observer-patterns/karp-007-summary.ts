@@ -184,10 +184,11 @@ ${changeLines || '_No recent changes._'}
 `;
 }
 
-/** True when INDEX.md is the same file as the catalog index.md (disks that ignore letter case). */
+/** True when INDEX.md and the catalog index.md are one file (disks that ignore letter case), whichever name it got first. */
 function isCatalogPage(wikiDir: string): boolean {
   const names = readdirSync(wikiDir);
-  return names.includes('index.md') && !names.includes('INDEX.md') && existsSync(join(wikiDir, 'INDEX.md'));
+  if (names.includes('index.md') && names.includes('INDEX.md')) return false;
+  return existsSync(join(wikiDir, 'index.md')) && existsSync(join(wikiDir, 'INDEX.md'));
 }
 
 export interface Karp007Options {
