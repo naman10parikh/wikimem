@@ -81,13 +81,15 @@ describe('a vault that is not under git yet', () => {
   it('gets a first commit without its keys', async () => {
     await initGitRepo(getVaultConfig(vault));
 
+    // The name comes from the environment, as in a container without a git config
+    expect(await simpleGit(vault).raw(['log', '-1', '--format=%an <%ae>'])).toBe('Test <test@example.com>\n');
     const files = (await simpleGit(vault).raw(['ls-files'])).split('\n');
     expect(files).toContain('wiki/page.md');
     expect(files).not.toContain('.wikimem/tokens.json');
   });
 
   it('sends no key for review when its .gitignore names none', async () => {
-    const git = simpleGit(vault);
+    const git = simpleGit(vault, { allowEnvironment: Object.keys(process.env) });
     await git.init();
     await git.add('wiki');
     await git.commit('first');
