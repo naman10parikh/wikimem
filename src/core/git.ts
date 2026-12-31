@@ -44,8 +44,13 @@ export interface GitDiffEntry {
 
 export const WIKI_COMMIT_PREFIX = 'wiki:';
 
+/**
+ * simple-git 4 keeps the user's GIT_* settings from git. Pass them on, since they may say who commits and how a push
+ * signs in, except those that point git at another repository: a git hook sets them.
+ */
 function getGit(vaultRoot: string): SimpleGit {
-  return simpleGit(vaultRoot);
+  const allowEnvironment = Object.keys(process.env).filter((name) => !/^GIT_(DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|COMMON_DIR)$/.test(name));
+  return simpleGit(vaultRoot, { allowEnvironment });
 }
 
 export function isWikiCommit(message: string): boolean {
