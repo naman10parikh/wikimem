@@ -47,3 +47,6 @@ jobs:
           test -d /tmp/ci-vault/wiki
           test -d /tmp/ci-vault/raw
           test -d /tmp/ci-vault/.obsidian
+
+      - name: Tests of the guards in .claude/hooks
+        run: node --test .claude/hooks/check-guards.mjs
