@@ -141,6 +141,9 @@ Three automations keep the wiki growing and improving while you sleep:
 | **Scrape** | Cron schedule or manual | RSS feeds, GitHub trending and URLs are fetched into `raw/`, which triggers Ingest |
 | **Observe** | Nightly or manual | Scores every page (coverage, consistency, cross-linking, freshness, organization), proposes improvements and applies them within a budget |
 
+They do not start with the server yet. Switch each one on after every start of `wikimem serve`:
+`PUT /api/automations/<id>` with `{"enabled": true}`, where the ID is `pipeline-watcher`, `connector-sync` or `observer`.
+
 ### 13 formats, one pipeline
 
 WikiMem detects the file type, runs the right processor, and writes pages with cross-references and citations. The

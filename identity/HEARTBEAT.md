@@ -5,6 +5,10 @@ What Codex checks on its own, how often, and what it does when something is wron
 
 ## Schedule
 
+The three jobs of `wikimem serve` do not start with the server: `startAll()` in `src/web/server.ts` runs before the
+scheduler has loaded and does nothing. Switch each one on after every start: `PUT /api/automations/<id>` with
+`{"enabled": true}` (`observer`, `connector-sync` or `pipeline-watcher`).
+
 | Check | Frequency | Where it runs | Action on anomaly |
 | --- | --- | --- | --- |
 | Pipeline watcher: new files in `raw/` | Every minute (`* * * * *`) | inside `wikimem serve`, per vault | Log the failed file to `.wikimem/automation-log.jsonl`; skip it and keep watching |
