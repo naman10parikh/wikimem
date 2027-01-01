@@ -1,8 +1,8 @@
 # AGENTS.md — WikiMem
 
 The one set of instructions for every coding agent and every person working with WikiMem. `CLAUDE.md` and
-`GEMINI.md` import this file. (`AGENTS.md.example` is different: it is the schema file that `wikimem init` copies
-into a user's vault.)
+`GEMINI.md` import this file. (`AGENTS.md.example` is different: it shows sample wiki pages. The schema that
+`wikimem init` writes into a user's vault comes from `src/templates/agents-md.ts`.)
 
 ## What it does
 
@@ -74,7 +74,7 @@ research and report; the parent agent makes the change.
 | `memory/` | Long-term memory: `MEMORY.md` index and `LEARNINGS.md` |
 | `brain/` | An Obsidian vault of this repository's own docs |
 | `docs/` | Architecture, configuration, connectors, OAuth app registration |
-| `templates/` | Vault templates and slash commands copied by `wikimem init` |
+| `templates/` | `source-types/`, which `wikimem init` copies into a new vault, and `claude-commands/`, the plugin's `/wikimem-*` commands |
 
 **The gate for every change:** `pnpm lint && pnpm build && pnpm test && pnpm eval`. `pnpm lint` and `pnpm build` both fail
 when TypeScript reports errors. CI runs the last three on Node 18, 20 and 22.
