@@ -23,14 +23,14 @@ Run from a clone with `node dist/index.js <command>` after `pnpm build`, or stra
 | Command | What it does | Needs an LLM key |
 | --- | --- | --- |
 | `init [dir]` | Create a vault (`--template personal\|research\|business\|codebase`, `--from-folder`, `--from-repo`) | no (yes with `--from-*`) |
-| `ingest <source>` / `add-source <path>` | Turn a file, folder or URL into wiki pages; `add-source` skips unchanged files | yes |
+| `ingest <source>` / `add-source <path>` | Turn a file, folder or URL into wiki pages; `add-source` takes no URL and skips unchanged files | yes |
 | `search <query>` | BM25 keyword search over the wiki | no |
 | `ask <question>` / `query <question>` | Answer from the wiki with cited pages | yes |
 | `lint` | Find orphan pages, broken wikilinks and missing summaries | no |
 | `status [--json]` | Count pages, words, sources, links and orphans | no |
-| `observe [--json]` | Score every page and list weak pages, orphans and gaps; `--improve` rewrites weak pages under `--budget`. Every run saves a report and, in a git vault, commits all pending changes | no (yes with `--improve`). If the provider set in the vault's `config.yaml` (default: Claude) can be used, a plain run still makes up to 11 small LLM calls outside the budget |
-| `improve` | Act on lint findings: link orphans from the index, add missing summaries, write missing pages with an LLM (`--dry-run` previews). It does not rewrite weak pages; `observe --improve` does | yes |
-| `watch`, `scrape`, `sandbox-run` | Auto-ingest `raw/`; pull RSS, GitHub and URLs; fetch untrusted pages inside an E2B sandbox | `sandbox-run` needs `E2B_API_KEY` |
+| `observe [--json]` | Score every page and list orphans, gaps and, with `--json`, weak pages; `--improve` rewrites weak pages under `--budget`. Every run saves a report and, in a git vault, commits all pending changes | no (yes with `--improve`). If the provider set in the vault's `config.yaml` (default: Claude) can be used, a plain run still makes up to 11 small LLM calls outside the budget |
+| `improve` | Act on lint findings: link orphans from the index, add missing summaries, write missing pages with an LLM (`--dry-run` previews). It does not rewrite weak pages; `observe --improve` does | only to write missing pages |
+| `watch`, `scrape`, `sandbox-run` | Auto-ingest `raw/`; pull RSS, GitHub and URLs; fetch untrusted pages inside an E2B sandbox | `watch` yes, `scrape` no, `sandbox-run` only `E2B_API_KEY` |
 | `serve` | The web app on port 3141, plus the MCP endpoint `/mcp` with OAuth 2.1 | no |
 | `mcp` | The MCP server over stdio (same as the `wikimem-mcp` bin) | no |
 | `export`, `publish`, `history`, `open`, `duplicates` | Graph export, static site and feeds, change history, open a page, list rejected duplicates | no |
@@ -43,8 +43,8 @@ indicators), so a Claude custom connector can use it. 19 tools, defined in [`src
 
 | Group | Tools |
 | --- | --- |
-| Read | `wikimem_search`, `wikimem_read`, `wikimem_list`, `wikimem_status`, `wikimem_ask` |
-| Write | `wikimem_ingest`, `wikimem_ingest_url`, `wikimem_pipeline`, `wikimem_scrape` |
+| Read | `wikimem_search`, `wikimem_read`, `wikimem_list`, `wikimem_status`, `wikimem_ask`, `wikimem_pipeline` |
+| Write | `wikimem_ingest`, `wikimem_ingest_url`, `wikimem_scrape` |
 | Improve | `wikimem_observe`, `wikimem_run_observer`, `wikimem_get_report`, `wikimem_improve`, `wikimem_lint` |
 | Connectors | `wikimem_connectors`, `wikimem_list_connectors`, `wikimem_connect`, `wikimem_sync`, `wikimem_preview` |
 
@@ -96,7 +96,8 @@ wrote in a doc exists in `src/cli/commands/`.
 - Never write to a vault's `raw/` folder. It is the record of the original sources.
 - Never overwrite a page a person edited without showing the diff first.
 - Never pass a token a client gave WikiMem on to a third-party API; use WikiMem's own provider token.
-- Never put a key in a file, a log or a URL. Keys come from environment variables (`ANTHROPIC_API_KEY`,
+- Never put a key in a file, a log or a URL. A vault's `config.yaml` can hold keys: never print it whole or commit it.
+  Keys belong in environment variables (`ANTHROPIC_API_KEY`,
   `OPENAI_API_KEY`, `E2B_API_KEY` and the rest in the README).
 - Never run `observe --improve` without `--budget <usd>`. The default cap is $2.00 on the command line and $1.00 in the
   MCP tool `wikimem_run_observer`.

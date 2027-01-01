@@ -7,7 +7,7 @@ only what is specific to Claude Code.
 
 ## The harness in this repository
 
-- `.claude/settings.json`: two `PreToolUse` hooks. `block-dangerous-commands.cjs` stops destructive shell commands;
+- `.claude/settings.json`: two `PreToolUse` hooks. `block-dangerous-commands.cjs` stops some destructive shell commands, not every one, so look before you delete;
   `protect-secrets.cjs` stops reads and writes of key files.
 - `.claude/commands/update-wiki.md`: `/update-wiki <source>` adds a source to the wiki by hand.
 - `.claude-plugin/`: the Claude Code plugin (`plugin.json`, `marketplace.json`). It ships `skills/`, the two
